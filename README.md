@@ -14,6 +14,16 @@ Choose one SuperChis firmware file. All three use [SuperFW v0.24](https://github
 | XMB | `SuperChis-XMB.fw` | 24000017 |
 | Orbit | `SuperChis-Orbit.fw` | 24000018 |
 
+<details>
+<summary>Preview XMB and Orbit (mGBA screenshots)</summary>
+
+| XMB · 24000017 | Orbit · 24000018 |
+| --- | --- |
+| ![XMB · Game list](docs/previews/xmb-games.png) | ![Orbit · Game list](docs/previews/orbit-games.png) |
+| ![XMB · Settings](docs/previews/xmb-system.png) | ![Orbit · Settings](docs/previews/orbit-system.png) |
+
+</details>
+
 Export your current save to the TF card. Copy one firmware file to the card. On the firmware information page, press Down+B+Start, open the file, then press L+R+Up. Restart after the update completes.
 
 ### Game compatibility since R88-B
@@ -57,6 +67,16 @@ See [source history](UPSTREAM_BASE.md) and [R88-B compatibility notes](https://g
 | 原版主线 | `SuperChis-Classic.fw` | 24000016 |
 | XMB | `SuperChis-XMB.fw` | 24000017 |
 | Orbit | `SuperChis-Orbit.fw` | 24000018 |
+
+<details>
+<summary>展开查看 XMB 和 Orbit 界面预览（mGBA 截图）</summary>
+
+| XMB · 24000017 | Orbit · 24000018 |
+| --- | --- |
+| ![XMB · 游戏列表](docs/previews/xmb-games.png) | ![Orbit · 游戏列表](docs/previews/orbit-games.png) |
+| ![XMB · 系统设置](docs/previews/xmb-system.png) | ![Orbit · 系统设置](docs/previews/orbit-system.png) |
+
+</details>
 
 将当前游戏进度转存至 TF，选择一个固件复制到卡上。在固件信息页按 Down+B+Start 启用升级，打开固件后按 L+R+Up 开始更新，完成后重启。
 
