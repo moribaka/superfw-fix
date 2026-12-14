@@ -1,5 +1,9 @@
 # SuperFW fix for SuperChis
 
+Thanks to [David Guillen Fandos](https://github.com/davidgfnet/superfw) for SuperFW and [ChisBread](https://github.com/ChisBread/SuperChis) for SuperChis.
+
+I used AI throughout the development of this fork. The coding style of my changes is very poor. To keep the upstream SuperFW codebase clean and maintainable, I plan to maintain this fork independently and have no plans to submit these changes upstream.
+
 [Download firmware](https://github.com/moribaka/superfw-fix/releases/tag/superchis-v0.24) · [中文](#简体中文)
 
 Choose one SuperChis firmware file. All three use [SuperFW v0.24](https://github.com/davidgfnet/superfw/releases/tag/v0.24), Hack Enhanced 2 and NOR Compatibility Mode. The compatibility setting relaxes sequential NOR read timing.
@@ -36,9 +40,13 @@ make -C XMB BOARD=chis VERSION_SLUG_WORD=24000017
 make -C Orbit BOARD=chis VERSION_SLUG_WORD=24000018
 ```
 
-Thanks to [David Guillen Fandos](https://github.com/davidgfnet/superfw) & [ChisBread](https://github.com/ChisBread/SuperChis). See [source history](UPSTREAM_BASE.md) and [R88-B compatibility notes](https://github.com/moribaka/superfw-fix/releases/tag/r88-b).
+See [source history](UPSTREAM_BASE.md) and [R88-B compatibility notes](https://github.com/moribaka/superfw-fix/releases/tag/r88-b).
 
 ## 简体中文
+
+感谢 [David Guillen Fandos](https://github.com/davidgfnet/superfw) 开发 SuperFW，感谢 [ChisBread](https://github.com/ChisBread/SuperChis) 开发 SuperChis。
+
+我全程使用 AI 开发这个分支，新增和修改的代码风格很差。为了避免给 SuperFW 主线的维护带来负担，我会独立维护这个分支，不考虑将这些改动合入上游主线。
 
 [下载固件](https://github.com/moribaka/superfw-fix/releases/tag/superchis-v0.24)
 
@@ -70,4 +78,4 @@ Thanks to [David Guillen Fandos](https://github.com/davidgfnet/superfw) & [ChisB
 
 使用 devkitARM、GNU Make、Python 3 和宿主机 C++20 编译器。在仓库根目录执行上方对应命令，依次为主线、XMB、Orbit。固件输出到各自目录的 `superfw.fw`。
 
-感谢 [David Guillen Fandos](https://github.com/davidgfnet/superfw) & [ChisBread](https://github.com/ChisBread/SuperChis)。参见[源码基底](UPSTREAM_BASE.md)和 [R88-B 兼容说明](https://github.com/moribaka/superfw-fix/releases/tag/r88-b)。
+参见[源码基底](UPSTREAM_BASE.md)和 [R88-B 兼容说明](https://github.com/moribaka/superfw-fix/releases/tag/r88-b)。
