@@ -73,7 +73,7 @@ def decompress(data):
 
 
 def main():
-    source=(SRC/'menu_messages.h').read_text(encoding='utf8')
+    source=(SRC/'autogen/menu_messages.h').read_text(encoding='utf8')
     keys=re.findall(r'^  (IMENU_\w+),',source,re.M);rows=[];packed=[];maximum=0
     for lang,body in re.findall(r'msg_(\w+)\[\] = \{(.*?)\};',source,re.S):
         values=[json.loads(v) for v in re.findall(r'"(?:[^"\\]|\\.)*"',body)]
@@ -109,7 +109,12 @@ def main():
     (SRC.parent/'res/menu-languages.bin').write_bytes(pool)
     header.append('extern const uint8_t compact_language_block[];')
     header += ['static void compact_messages_load(void *buffer,unsigned language) {',
+        '#ifdef RESIDENT_IGM',
+        ' const uint32_t *table=(const uint32_t*)RESIDENT_LANGUAGE_ROM;',
+        ' const uint8_t *source=(const uint8_t*)table+table[language*2];',
+        '#else',
         ' const uint8_t *source=compact_language_block;',
+        '#endif',
         ' uint8_t *out=buffer; unsigned size=(*(const uint32_t*)source)>>8; source+=4;',
         ' while(size){unsigned flags=*source++; for(unsigned bit=0;bit<8 && size;++bit,flags<<=1){',
         '  if(flags&128){unsigned code=(source[0]<<8)|source[1];source+=2;',

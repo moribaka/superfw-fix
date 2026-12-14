@@ -100,6 +100,25 @@ en_strings = [
   "MSG_STILLRTC":    "Frozen",
 
   "MSG_GBALOAD_MINFO":  "ROM information",
+  "MSG_XMB_GAME_ACTIONS": "Game actions",
+  "MSG_XMB_CONFIRM": "Confirm",
+  "MSG_XMB_FILE_ACTIONS": "File actions",
+  "MSG_XMB_SAVE_ACTIONS": "Save file actions",
+  "MSG_XMB_GAME_START": "Start game",
+  "MSG_XMB_GAME_DETAILS": "Game details",
+  "MSG_XMB_GAME_CODE": "Game ID: %s",
+  "MSG_XMB_GAME_VERSION": "ROM version: %d",
+  "MSG_XMB_GAME_SAVE": "Save: %s (%s)",
+  "MSG_XMB_GAME_LOADING": "Game settings",
+  "MSG_XMB_GAME_PATCHES": "Patch settings",
+  "MSG_XMB_GAME_WRITE": "Write to NOR",
+  "MSG_XMB_GAME_APPLY": "Apply",
+  "MSG_XMB_GAME_IGM": "In-game menu",
+  "MSG_XMB_YEAR": "Year",
+  "MSG_XMB_MONTH": "Month",
+  "MSG_XMB_DAY": "Day",
+  "MSG_XMB_HOUR": "Hour",
+  "MSG_XMB_MINUTE": "Minute",
   "MSG_GBALOAD_OPTS":   "Loading options",
   "MSG_GBALOAD_MPATCH": "Patching options",
 
@@ -247,6 +266,10 @@ en_strings = [
   "MSG_ERR_NORUPD":   "Flash write failed!",                 # alertmsg
   "MSG_ERR_NORSPC":   "Insufficient disk space!",            # alertmsg
   "MSG_NOR_WRITE":    "Write game to flash",
+  "MSG_HACK_ENHANCED_2": "Hack Enhanced 2",
+  "MSG_IGM_NOR_ONLY": "NOR only",
+  "MSG_IGM_NOR_INFO": "In-game menu requires NOR",
+  "MSG_IGM_NOR_HELP": "Files: SELECT > Write game to flash",
   "MSG_NOR_LAUNCH":   "Launch flash game",
   "MSG_NOR_WROK":     "Game flashed successfully!",          # alertmsg
   "MSG_NOR_CLOK":     "Flash erased successfully!",          # alertmsg
@@ -255,6 +278,8 @@ en_strings = [
   "MSG_SAVE_TYPE_PTX":"Save file lives (for in-flash games) in %s dir",
   "MSG_SETT_VERNOR":  "Verify flashing",
   "MSG_VERNOR_I":     "Checks ROMs written to flash",
+  "MSG_SETT_SLOWNOR": "NOR Compatibility Mode",
+  "MSG_SLOWNOR_I":    "Relax NOR sequential waitstate for slow flash chips",
   }),
 ]
 

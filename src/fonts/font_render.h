@@ -45,6 +45,9 @@ void draw_text_idx8(const char *s, uint8_t *buffer, unsigned pitch, uint8_t colo
 // Same as above but with 16bit bus support (for GBA VRAM-like buffers)
 void draw_text_idx8_bus16(const char *s, uint8_t *buffer, unsigned pitch, uint8_t color);
 void draw_text_idx8_bus16_range(const char *s, uint8_t *buffer, unsigned skip, unsigned maxcols, unsigned pitch, uint8_t color);
+#if defined(SUPERCHIS_IO) && !defined(NO_SUPERCARD_INIT)
+void xmb_draw_text_range(const char *s, uint8_t *buffer, unsigned skip, unsigned maxcols, uint8_t color, unsigned height);
+#endif
 
 #endif
 

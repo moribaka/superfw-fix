@@ -23,6 +23,10 @@
 #include "ff.h"			/* Declarations of FatFs API */
 #include "diskio.h"		/* Declarations of device I/O functions */
 
+#if defined(SUPERCHIS_IO) && !defined(NO_SUPERCARD_INIT)
+#include "compiler.h"
+#endif
+
 
 /*--------------------------------------------------------------------------
 
@@ -4426,6 +4430,29 @@ FRESULT f_getcwd (
 
 
 #if FF_FS_MINIMIZE <= 2
+#if defined(SUPERCHIS_IO) && !defined(NO_SUPERCARD_INIT)
+/* 只读定位时在片内 RAM 走完当前 FAT 扇区的簇链，跨扇区仍交给 get_fat。 */
+static IWRAM_CODE NOINLINE DWORD seek_read_chain (FIL* fp, DWORD clst, FSIZE_t* remaining, DWORD bcs)
+{
+	FATFS* fs = fp->obj.fs;
+	FSIZE_t ofs = *remaining;
+	DWORD next = get_fat(&fp->obj, clst);
+	while (ofs > bcs && next >= 2 && next < fs->n_fatent) {
+		ofs -= bcs;
+		fp->clust = next;
+		if (fs->fs_type == FS_FAT16 && fs->winsect == fs->fatbase + next / (SS(fs) / 2)) {
+			next = ld_word(fs->win + next * 2 % SS(fs));
+		} else if (fs->fs_type == FS_FAT32 && fs->winsect == fs->fatbase + next / (SS(fs) / 4)) {
+			next = ld_dword(fs->win + next * 4 % SS(fs)) & 0x0FFFFFFF;
+		} else {
+			next = get_fat(&fp->obj, next);
+		}
+	}
+	fp->fptr += *remaining - ofs;
+	*remaining = ofs;
+	return next;
+}
+#endif
 /*-----------------------------------------------------------------------*/
 /* Seek File Read/Write Pointer                                          */
 /*-----------------------------------------------------------------------*/
@@ -4519,8 +4546,13 @@ FRESULT f_lseek (
 		fp->fptr = nsect = 0;
 		if (ofs > 0) {
 			bcs = (DWORD)fs->csize * SS(fs);	/* Cluster size (byte) */
+#if defined(SUPERCHIS_IO) && !defined(NO_SUPERCARD_INIT)
+			/* 簇大小是 2 的幂。直接比较当前簇起点，避免两次 64 位除法。 */
+			if (ifptr > 0 && ofs > ((ifptr - 1) & ~(FSIZE_t)(bcs - 1))) {
+#else
 			if (ifptr > 0 &&
 				(ofs - 1) / bcs >= (ifptr - 1) / bcs) {	/* When seek to same or following cluster, */
+#endif
 				fp->fptr = (ifptr - 1) & ~(FSIZE_t)(bcs - 1);	/* start from the current cluster */
 				ofs -= fp->fptr;
 				clst = fp->clust;
@@ -4552,7 +4584,11 @@ FRESULT f_lseek (
 					} else
 #endif
 					{
+#if defined(SUPERCHIS_IO) && !defined(NO_SUPERCARD_INIT)
+						clst = seek_read_chain(fp, clst, &ofs, bcs);
+#else
 						clst = get_fat(&fp->obj, clst);	/* Follow cluster chain if not in write mode */
+#endif
 					}
 					if (clst == 0xFFFFFFFF) ABORT(fs, FR_DISK_ERR);
 					if (clst <= 1 || clst >= fs->n_fatent) ABORT(fs, FR_INT_ERR);

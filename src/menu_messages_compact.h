@@ -55,7 +55,12 @@ static inline const char *menu_message(unsigned id) {
 }
 extern const uint8_t compact_language_block[];
 static void compact_messages_load(void *buffer,unsigned language) {
+#ifdef RESIDENT_IGM
+ const uint32_t *table=(const uint32_t*)RESIDENT_LANGUAGE_ROM;
+ const uint8_t *source=(const uint8_t*)table+table[language*2];
+#else
  const uint8_t *source=compact_language_block;
+#endif
  uint8_t *out=buffer; unsigned size=(*(const uint32_t*)source)>>8; source+=4;
  while(size){unsigned flags=*source++; for(unsigned bit=0;bit<8 && size;++bit,flags<<=1){
   if(flags&128){unsigned code=(source[0]<<8)|source[1];source+=2;

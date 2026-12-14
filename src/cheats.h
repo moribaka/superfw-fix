@@ -45,7 +45,7 @@ int open_read_cheats(uint8_t *buffer, unsigned buffersize, const char *fn);
 #define CHEAT_VM_MAGIC 0x325448FEu
 #define CHEAT_ENABLED_FLAG 0x80000000u
 #define CHEAT_COUNT_MASK 0x7FFFFFFFu
-enum { CHEAT_INPUT_MAX = 512 * 1024, CHEAT_WORK_SIZE = 512 * 1024 };
+enum { CHEAT_INPUT_MAX = 512 * 1024, CHEAT_WORK_SIZE = 512 * 1024, CHEAT_TITLE_BYTES = 1024 };
 typedef struct {
   const char *input;
   unsigned input_size;

@@ -25,9 +25,11 @@ SECTIONS
     } > SDRAM
 }
 
-ASSERT(startup_entrypoint          ==    0, "startup_entrypoint should be at address 0x0")
-ASSERT(trampoline_nocheats_handler ==  8*4, "trampoline_nocheats_handler should be at address 32")
-ASSERT(trampoline_cheats_handler   == 32*4, "trampoline_cheats_handler should be at address 0x80")
-ASSERT(trampoline_code_end         == 56*4, "trampoline_code_end should be at address 0xE0")
+ASSERT(startup_entrypoint                  ==    0, "startup_entrypoint should be at address 0x0")
+ASSERT(trampoline_nocheats_handler         ==  8*4, "trampoline_nocheats_handler should be at address 32")
+ASSERT(trampoline_cheats_handler           == 32*4, "trampoline_cheats_handler should be at address 0x80")
+ASSERT(trampoline_code_end                 == 56*4, "trampoline_code_end should be at address 0xE0")
+ASSERT(trampoline_slownor_nocheats_handler == 72*4, "trampoline_slownor_nocheats_handler should be at address 0x120")
+ASSERT(trampoline_slownor_cheats_handler   == 96*4, "trampoline_slownor_cheats_handler should be at address 0x180")
 
 

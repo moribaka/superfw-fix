@@ -1,6 +1,6 @@
 
-VERSION_WORD := 0x00000016
-VERSION_SLUG_WORD ?= 88000002
+VERSION_WORD := 0x00000018
+VERSION_SLUG_WORD := $(shell git rev-parse --short=8 HEAD || echo FFFFFFFF)
 
 PREFIX		?= arm-none-eabi-
 NM := $(PREFIX)nm
@@ -15,6 +15,14 @@ OBJCOPY		:= $(PREFIX)objcopy
 COMPRESSION_RATIO ?= 4
 
 GLOBAL_DEFINES = -D__GBA__
+RESIDENT_FULL_ROM = 0x08160000
+RESIDENT_COMPACT_ROM = 0x08170000
+RESIDENT_FONT_ROM = 0x08178000
+RESIDENT_LANGUAGE_ROM = 0x0817C000
+RESIDENT_LAYOUT_FLAGS = -DRESIDENT_FULL_ROM=$(RESIDENT_FULL_ROM) \
+                        -DRESIDENT_COMPACT_ROM=$(RESIDENT_COMPACT_ROM) \
+                        -DRESIDENT_FONT_ROM=$(RESIDENT_FONT_ROM) \
+                        -DRESIDENT_LANGUAGE_ROM=$(RESIDENT_LANGUAGE_ROM)
 
 # BOARD can be "sd", "lite", "chis"
 BOARD ?= sd
@@ -37,6 +45,10 @@ else ifeq ($(BOARD),chis)
   # Can't be over 2MiB (hardlimit)
   MAXFSIZE = 2048
   FWFLAVOUR = "Chis"
+  HACK_ENHANCED_2 ?= 1
+  ifeq ($(HACK_ENHANCED_2),1)
+    GLOBAL_DEFINES += -DHACK_ENHANCED_2 $(RESIDENT_LAYOUT_FLAGS)
+  endif
 else
   $(error No valid board specified in BOARD)
 endif
@@ -80,7 +92,8 @@ endif
 
 BASEFLAGS=$(GLOBAL_DEFINES) -mcpu=arm7tdmi -mtune=arm7tdmi
 
-CFLAGS=-O2 -ggdb \
+FW_OPT := $(if $(filter chis,$(BOARD)),-Os,-O2)
+CFLAGS=$(FW_OPT) -ggdb \
        $(BASEFLAGS) $(PAYLOADFLAGS) \
        -DFW_MAX_SIZE_KB=$(MAXFSIZE) -DFW_FLAVOUR="\"$(FWFLAVOUR)\"" \
        -DSC_FAST_ROM_MIRROR="use_fast_mirror()" \
@@ -152,6 +165,7 @@ INFILES=src/gba_ewram_crt0.S \
         src/menu_overlay_profile.c \
         src/save.c \
         src/patchengine.c \
+        src/patchengine_standard.c \
         src/webpatch.c \
         src/irqpatch.c \
         src/patcher.c \
@@ -185,6 +199,11 @@ INFILES=src/gba_ewram_crt0.S \
         src/fonts/font_render.c \
         ${FATFSFILES}
 
+RESIDENT_ASSETS=ingame.resident.full.stage ingame.resident.full.flash ingame.resident.compact.stage ingame.resident.compact.flash ingame.resident.fonts src/menu_resident_offsets.h
+
+ifeq ($(HACK_ENHANCED_2),1)
+FWBINFILES+=$(RESIDENT_ASSETS) res/hack-enhanced-2.db src/patch_library_offsets.h
+endif
 all:	$(FWBINFILES) $(BIEMUFILES) directsave.payload ingame_trampoline.payload cheat_import.payload
 	# Wrap the firmware around a ROM->EWRAM loader
 	$(CC) $(CFLAGS) -o firmware.elf rom_boot.S -T ldscripts/gba_romboot.ld -nostartfiles -nostdlib -Wl,--defsym,MAX_FLASH_SIZE=$(MAXFSIZE)K
@@ -194,12 +213,16 @@ all:	$(FWBINFILES) $(BIEMUFILES) directsave.payload ingame_trampoline.payload ch
 	cp superfw.gba superfw.fw
 
 ifeq ($(BOARD),chis)
-FWMENUASSETS=ingamemenu.head ingamemenu.compact.head
+FWMENUASSETS=ingamemenu.head ingamemenu.compact.head ingamemenu.compact.flash menu_flash_fetch.bin src/menu_flash_offsets.h
+ifeq ($(HACK_ENHANCED_2),1)
+FWMENUASSETS+=$(RESIDENT_ASSETS)
+NOR_MENU_ELF=ingame.resident.full.elf
+endif
 else
 FWMENUASSETS=ingamemenu.payload
 endif
 
-firmware.ewram.gba: $(INFILES) src/vblank_bridge.h src/menu_overlay_profiles.h src/sfc_core_layout.h $(FWMENUASSETS) superfw.dldi.payload directsave.payload ingame_trampoline.payload ingame_nor_scatter.payload rtc_custom.payload src/rtc_custom_identities.h src/rtc_state.h src/messages_data.h src/rtc_speed.h ldscripts/gba_ewram.ld.i
+firmware.ewram.gba: Makefile $(INFILES) src/vblank_bridge.h src/menu_overlay_profiles.h src/sfc_core_layout.h $(FWMENUASSETS) superfw.dldi.payload directsave.payload ingame_trampoline.payload ingame_nor_scatter.payload rtc_custom.payload src/rtc_custom_identities.h src/rtc_state.h src/autogen/messages_data.h src/autogen/sighash.h src/hack_save_signatures.h src/rtc_speed.h ldscripts/gba_ewram.ld.i
 	# Build the actual firmware image
 	$(CC) $(CFLAGS) -o firmware.ewram.elf $(INFILES) -T ldscripts/gba_ewram.ld.i -nostartfiles -Wl,-Map=firmware.ewram.map -Wl,--print-memory-usage -fno-builtin
 	$(OBJCOPY) --output-target=binary firmware.ewram.elf firmware.ewram.gba
@@ -215,20 +238,36 @@ directsave.payload:	$(DIRECTSAVEFILES)
 			-nostartfiles -fno-builtin -Wl,-Map=directsave.map -Wl,--print-memory-usage
 	$(OBJCOPY) --output-target=binary directsave.elf directsave.payload
 
-ingamemenu.payload:	$(MENUFILES) src/ingame.h src/menu_messages.h src/rtc_speed.h ldscripts/gba_ingame.ld
+ingamemenu.payload:	$(MENUFILES) src/ingame.h src/autogen/menu_messages.h src/rtc_speed.h ldscripts/gba_ingame.ld
 	# Build in-game menu
 	# 控制代码展开，使主线更新后的菜单继续使用现有 ROM 预留布局。
 	$(CC) $(INGAME_CFLAGS) -fno-inline-functions-called-once -o ingamemenu.elf $(MENUFILES) -T ldscripts/gba_ingame.ld \
 			-nostartfiles -fno-builtin -Wl,-Map=firmware.ingame.map -Wl,--print-memory-usage
 	$(OBJCOPY) --output-target=binary ingamemenu.elf ingamemenu.payload
 
-ingamemenu.compact.raw: src/menu_messages_compact.h src/menu_format.c $(MENUFILES) src/ingame.h src/menu_compact_render.h src/menu_messages.h src/rtc_speed.h ldscripts/gba_ingame.ld
+ingamemenu.compact.raw: src/menu_messages_compact.h src/menu_format.c $(MENUFILES) src/ingame.h src/menu_compact_render.h src/autogen/menu_messages.h src/rtc_speed.h ldscripts/gba_ingame.ld
 	$(CC) $(INGAME_CFLAGS) -fno-tree-sra -DCOMPACT_INGAME_MENU -o ingamemenu.compact.elf $(subst src/nanoprintf.c,src/menu_format.c,$(MENUFILES)) -Wl,--defsym,IGM_EWRAM_LIMIT=35K -Wl,--defsym,IGM_SPILL_LIMIT=33K -T ldscripts/gba_ingame.ld \
 		-nostartfiles -fno-builtin -Wl,-Map=firmware.ingame.compact.map -Wl,--print-memory-usage
 	$(OBJCOPY) --output-target=binary ingamemenu.compact.elf ingamemenu.compact.raw
 
-ingamemenu.head ingamemenu.body ingamemenu.size.S ingamemenu.compact.head ingamemenu.compact.body ingamemenu.compact.size.S ingamemenu.compact.payload ingame_nor_scatter.payload &: ingamemenu.payload ingamemenu.compact.raw src/ingame_nor_scatter.S tools/build_menu_assets.py
-	$(PYTHON) tools/build_menu_assets.py
+RESIDENT_LINK=src/menu_resident.S src/ingame.h src/autogen/menu_messages.h src/menu_messages_compact.h ldscripts/gba_ingame_resident.ld Makefile
+
+ingame.resident.full.elf: $(MENUFILES) $(RESIDENT_LINK)
+	$(CC) $(INGAME_CFLAGS) -DRESIDENT_IGM -fno-inline-functions-called-once -o $@ $(MENUFILES) -T ldscripts/gba_ingame_resident.ld \
+		-Wl,--defsym,IGM_FLASH_BASE=$(RESIDENT_FULL_ROM) -nostartfiles -fno-builtin -Wl,-Map=ingame.resident.full.map
+
+ingame.resident.compact.elf: $(MENUFILES) src/menu_format.c src/menu_compact_render.h $(RESIDENT_LINK)
+	$(CC) $(INGAME_CFLAGS) -DRESIDENT_LANGUAGE_ROM=$(RESIDENT_LANGUAGE_ROM) -DRESIDENT_IGM -DCOMPACT_INGAME_MENU -fno-tree-sra -o $@ $(subst src/nanoprintf.c,src/menu_format.c,$(MENUFILES)) -T ldscripts/gba_ingame_resident.ld \
+		-Wl,--defsym,IGM_FLASH_BASE=$(RESIDENT_COMPACT_ROM) -nostartfiles -fno-builtin -Wl,-Map=ingame.resident.compact.map
+
+$(RESIDENT_ASSETS) &: ingame.resident.full.elf ingame.resident.compact.elf tools/build_resident_menu.py res/fonts-ext.pack
+	$(PYTHON) tools/build_resident_menu.py
+
+res/hack-enhanced-2.db src/patch_library_offsets.h &: res/patches.db res/hackpatches.db
+	$(PYTHON) -c "from pathlib import Path; p=Path('res/patches.db').read_bytes(); Path('res/hack-enhanced-2.db').write_bytes(p+Path('res/hackpatches.db').read_bytes()); Path('src/patch_library_offsets.h').write_text('#define HACK2_BASE_DB_SIZE %d\n' % len(p))"
+
+ingamemenu.head ingamemenu.body ingamemenu.size.S ingamemenu.compact.head ingamemenu.compact.body ingamemenu.compact.size.S ingamemenu.compact.payload ingame_nor_scatter.payload ingamemenu.compact.flash menu_flash_fetch.bin src/menu_flash_offsets.h &: ingamemenu.payload ingamemenu.compact.raw $(NOR_MENU_ELF) src/ingame_nor_scatter.S src/menu_flash_fetch.S tools/build_menu_assets.py
+	$(PYTHON) tools/build_menu_assets.py $(NOR_MENU_ELF)
 
 src/vblank_bridge.h: src/vblank_bridge.S tools/build_vblank_bridge.py
 	$(PYTHON) tools/build_vblank_bridge.py
@@ -240,15 +279,21 @@ ingame_trampoline.payload:	src/ingame_trampoline.S
 	$(CC) $(BASEFLAGS) -nostartfiles -T ldscripts/gba_ingametramp.ld -o ingame_trampoline.elf src/ingame_trampoline.S
 	$(OBJCOPY) --output-target=binary ingame_trampoline.elf ingame_trampoline.payload
 
-src/messages_data.h:	res/messages.py
-	$(PYTHON) res/messages.py h main > src/messages_data.h
+src/autogen/messages_data.h:	res/messages.py
+	mkdir -p src/autogen
+	$(PYTHON) res/messages.py h main > $@
 
-src/menu_messages_compact.h: src/menu_messages.h tools/build_compact_menu_text.py
+src/menu_messages_compact.h: src/autogen/menu_messages.h tools/build_compact_menu_text.py
 	$(PYTHON) tools/build_compact_menu_text.py
 	$(PYTHON) tools/build_menu_font_index.py
 
-src/menu_messages.h:	res/messages.py
-	$(PYTHON) res/messages.py h menu > src/menu_messages.h
+src/autogen/menu_messages.h:	res/messages.py
+	mkdir -p src/autogen
+	$(PYTHON) res/messages.py h menu > $@
+
+src/autogen/sighash.h:	src/save_signatures.h tools/gensighash.py
+	mkdir -p src/autogen
+	$(PYTHON) tools/gensighash.py $< --max-ops=1 > $@
 
 firmware.ewram.gba.comp:	firmware.ewram.gba ./upkr.elf
 	./upkr.elf -l $(COMPRESSION_RATIO) $< $@
@@ -277,5 +322,5 @@ upkr.elf:	tools/upkr.cc
 	g++ -o $@ $< -O3 -ffast-math
 
 clean:
-	rm -f ldscripts/*.i *.gba *.fw *.elf *.payload *.map res/*.comp emu/*.comp *.comp src/menu_messages.h src/messages_data.h
+	rm -f ldscripts/*.i *.gba *.fw *.elf *.payload *.map res/*.comp emu/*.comp *.comp src/autogen/menu_messages.h src/autogen/messages_data.h src/autogen/sighash.h
 

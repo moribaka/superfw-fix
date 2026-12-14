@@ -18,25 +18,40 @@
 
 
 #ifdef COMPACT_INGAME_MENU
+#ifdef RESIDENT_IGM
+#define IWRAM_SPILL_SIZE        (10 * 1024)
+#define EWRAM_SPILL_SIZE        (1 * 1024)
+#else
 #define IWRAM_SPILL_SIZE        (9 * 1024)
 #define EWRAM_SPILL_SIZE        (33 * 1024)
+#endif
 #define VRAM_SPILL_OFFSET       (64 * 1024)
 #define VRAM_SPILL_SIZE         (10 * 1024)       // Full-resolution paged monochrome atlas
 #define MIN_SCRATCH_SPACE       (EWRAM_SPILL_SIZE + IWRAM_SPILL_SIZE + VRAM_SPILL_SIZE + 3*1024)
 #else
 #define IWRAM_SPILL_SIZE        (16 * 1024)
+#ifdef RESIDENT_IGM
+#define EWRAM_SPILL_SIZE        (1 * 1024)
+#else
 #define EWRAM_SPILL_SIZE        (56 * 1024)
+#endif
 #define VRAM_SPILL_OFFSET       0
 #define VRAM_SPILL_SIZE         (81 * 1024)       // Two frames + 1KiB for OBJs
 #define MIN_SCRATCH_SPACE       (156*1024)        // IWRAM/EWRAM/VRAM + regs
+#endif
+#ifdef RESIDENT_IGM
+#undef MIN_SCRATCH_SPACE
+#define MIN_SCRATCH_SPACE (EWRAM_SPILL_SIZE + IWRAM_SPILL_SIZE + VRAM_SPILL_SIZE + 2048 + 164)
 #endif
 
 #define IGM_ENTRYPOINT_NOCHEATS_OFF     ( 8*4)    // Offsets in ingame.S
 #define IGM_ENTRYPOINT_CHEATS_OFF       (12*4)
 
-#define FLASH_IGM_TRAMP_NOCHEATS_OFF    ( 8*4)    // Offsets in ingame_trampoline.S
-#define FLASH_IGM_TRAMP_CHEATS_OFF      (32*4)
-#define IGM_NOR_TRAMPOLINE_ADDR         0x09D98000
+#define FLASH_IGM_TRAMP_NOCHEATS_OFF            ( 8*4)    // Offsets in ingame_trampoline.S
+#define FLASH_IGM_TRAMP_CHEATS_OFF              (32*4)
+#define FLASH_IGM_TRAMP_SLOWNOR_NOCHEATS_OFF    (72*4)
+#define FLASH_IGM_TRAMP_SLOWNOR_CHEATS_OFF      (96*4)
+#define IGM_NOR_TRAMPOLINE_ADDR                 0x09D98000
 
 #ifndef __ASSEMBLER__
 
@@ -74,6 +89,9 @@ typedef struct {
 // Built-in assets
 extern const t_igmenu ingame_menu_payload;
 extern const uint32_t ingame_menu_payload_size;
+#ifdef HACK_ENHANCED_2
+unsigned resident_menu_required(bool compact, unsigned cheats);
+#endif
 #if defined(SUPERCHIS_IO) || !defined(__GBA__)
 extern const t_igmenu ingame_menu_compact_payload;
 extern const uint32_t ingame_menu_compact_full_size;
@@ -83,7 +101,10 @@ extern const uint32_t ingame_menu_compact_full_size;
 #endif
 #ifdef SUPERCHIS_IO
 extern const uint32_t ingame_menu_full_size;
+unsigned ingame_menu_body_savings(bool compact);
 #define ingame_menu_payload_size ingame_menu_full_size
+#else
+static inline unsigned ingame_menu_body_savings(bool compact) { (void)compact; return 0; }
 #endif
 
 // Savestate structure
@@ -127,6 +148,10 @@ typedef struct {
 } t_savestate_header;
 
 typedef struct {
+  uint32_t tag, sp, lr;
+} t_snapshot_system_bank;
+
+typedef struct {
   uint32_t cpu_regs[16];
 
   uint32_t cpsr;
@@ -137,7 +162,10 @@ typedef struct {
   uint32_t abt_regs[3];        // SP, LR and SPSR for abort mode
   uint32_t und_regs[3];        // SP, LR and SPSR for undefined mode
 
-  uint16_t pad[384 / 2];      // Unused space for now
+  union {
+    uint16_t pad[384 / 2];
+    t_snapshot_system_bank system_bank;
+  };
 } t_savestate_regs;
 
 typedef struct {

@@ -44,6 +44,7 @@ DEF_ASSET(ingame_menu_payload, "ingamemenu.head")
 ingame_menu_full_size:
 .include "ingamemenu.size.S"
 DEF_ASSET(ingame_menu_compact_payload, "ingamemenu.compact.head")
+DEF_ASSET(menu_flash_fetch, "menu_flash_fetch.bin")
 .global ingame_menu_compact_full_size
 ingame_menu_compact_full_size:
 .include "ingamemenu.compact.size.S"

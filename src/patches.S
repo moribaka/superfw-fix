@@ -894,6 +894,140 @@ rtc_set_months:
   .word 0
 END_FUNC(patch_rtc_settimedate)
 
+START_FUNC(patch_rtc_setdatetime)
+  push {r4, r5, lr}
+  mov r4, r0
+
+  ldrb r0, [r4, #0]
+  bl 8f
+  ldr r5, =365
+  mul r5, r0
+  add r1, r0, $3
+  lsr r1, $2
+  add r5, r1
+  ldr r2, =0x00eefbb3   // 每月占两位，保存当月天数减 28，最低两位为一月。
+  lsl r1, r0, $30
+  bne 1f
+    add r2, $(1 << 2)
+  1:
+
+  ldrb r0, [r4, #1]
+  bl 8f
+  1:
+    sub r0, $1
+    beq 2f
+    mov r1, $3
+    and r1, r2
+    add r1, $28
+    add r5, r1
+    lsr r2, $2
+    b 1b
+  2:
+
+  ldrb r0, [r4, #2]
+  bl 8f
+  sub r0, $1
+  add r5, r0
+
+  mov r3, $4
+  1:
+    mov r1, $60
+    cmp r3, $4
+    bne 2f
+    mov r1, $24
+  2:
+    mul r5, r1
+    ldrb r0, [r4, r3]
+    lsl r0, $25
+    lsr r0, $25
+    bl 8f
+    add r5, r0
+    add r3, $1
+    cmp r3, $7
+    bne 1b
+
+  bx pc
+
+.balign 4
+.arm
+  mrs r3, CPSR
+  msr CPSR_c, $(0x1B | 0x80)
+  mov lr, r5
+  msr CPSR_c, r3
+  mov r0, $1
+  pop {r4, r5, lr}
+  bx lr
+
+.thumb
+
+8:
+  lsr r1, r0, $4
+  lsl r1, $1
+  sub r0, r1
+  lsl r1, $1
+  sub r0, r1
+  bx lr
+END_FUNC(patch_rtc_setdatetime)
+
+START_FUNC(patch_rtc_settime)
+  push {r4, r5, lr}
+  mov r4, r0                    // 切换指令集前保存游戏传入的时间缓冲区。
+  bx pc
+
+.balign 4
+.arm
+  mrs r3, CPSR
+  msr CPSR_c, $(0x1B | 0x80)
+  mov r5, lr
+  msr CPSR_c, r3
+  add r1, pc, $1
+  bx r1
+
+.thumb
+  lsr r0, r5, $7
+  ldr r1, =675
+  swi 0x6
+  mov r5, r0
+
+  mov r3, $4
+  1:
+    mov r1, $60
+    cmp r3, $4
+    bne 2f
+    mov r1, $24
+  2:
+    mul r5, r1
+    ldrb r0, [r4, r3]
+    lsl r0, $25
+    lsr r0, $25
+    bl 8f
+    add r5, r0
+    add r3, $1
+    cmp r3, $7
+    bne 1b
+
+  bx pc
+
+.balign 4
+.arm
+  mrs r3, CPSR
+  msr CPSR_c, $(0x1B | 0x80)
+  mov lr, r5
+  msr CPSR_c, r3
+  mov r0, $1
+  pop {r4, r5, lr}
+  bx lr
+
+.thumb
+8:
+  lsr r1, r0, $4
+  lsl r1, $1
+  sub r0, r1
+  lsl r1, $1
+  sub r0, r1
+  bx lr
+END_FUNC(patch_rtc_settime)
+
 
 // Resets current time and date to Jan 1st 2000, at midnight.
 // Max size should be ~130 bytes (65 insts). Newer builds are ~28bytes!

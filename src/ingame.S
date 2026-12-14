@@ -20,6 +20,17 @@
 #include "irqpatch.h"
 #include "menu_compact_config.h"
 
+#ifdef RESIDENT_IGM
+#define sc_issdhc game_sc_issdhc
+#define sc_rca game_sc_rca
+#define spill_addr game_spill_addr
+#define spill_header_addr game_spill_header_addr
+#define native_irq_cpsr game_native_irq_cpsr
+#define scatter_read game_scatter_read
+#define scatter_write game_scatter_write
+#define scatter_restore_borrowed game_scatter_restore_borrowed
+#endif
+
 // In-game menu routines (ie. for IRQ patching or similar).
 // Shows a small in-game menu, detected by pressing a key combo at VBlank IRQ.
 // The menu stores state into SDRAM and allows users to perform certain
@@ -137,7 +148,11 @@ explicit_menu_entry:   .word ingame_menu_entry - ingame_menu
 .global menu_storage_size
 menu_storage_size: .word __BINARY_SIZE__
 .global menu_data_offset
+#ifdef RESIDENT_IGM
+menu_data_offset: .word __IGM_DATA_OFFSET__
+#else
 menu_data_offset: .word __EWRAM_SIZE__
+#endif
 .global menu_packed_size
 menu_packed_size: .word 0
 
@@ -178,8 +193,10 @@ save_data_iwram:
   ldr r1, =__DATAS_END__
   sub r1, r1, r0
   ldr r2, menu_data_offset
+#ifndef RESIDENT_IGM
   add r2, r0, r2
   sub r2, r2, $0x03000000
+#endif
   ldr r3, sob_addr
   add r2, r2, r3
 
@@ -423,6 +440,8 @@ ingame_menu_entry:
 
   mov r0,#0x02000000
   ldr r1,sob_addr
+.global full_menu_copy_size
+full_menu_copy_size:
   ldr r2,=__EWRAM_SIZE__
   ldr r3,menu_packed_size
   cmp r3,#0
@@ -430,6 +449,17 @@ ingame_menu_entry:
   add r2,r2,#31
   bic r2,r2,#31
   bl scatter_copy_from
+.global full_menu_body_load
+full_menu_body_load:
+#ifdef RESIDENT_IGM
+  bl xip_prepare_iwram
+  ldr r0,=__DATAS_START__
+  ldr r1,sob_addr
+  ldr r3,menu_data_offset
+  add r1,r1,r3
+  ldr r2,=__DATAS_END__
+  sub r2,r2,r0
+#else
   ldr r0,menu_packed_size
   cmp r0,#0
   blne menu_unpack_ewram
@@ -438,6 +468,7 @@ ingame_menu_entry:
   ldr r3,menu_data_offset
   add r1,r1,r3
   ldr r2,=__IWRAM_SIZE__
+#endif
   add r2,r2,#31
   bic r2,r2,#31
   bl scatter_copy_from
@@ -455,8 +486,13 @@ ingame_menu_entry:
   adr r0, use_cheats_irq                    // Pass the ROM space address!
   ldreq r1, =ingame_menu_loop               // If dsaddr is null, or mutex is zero
   ldrne r1, =ingame_menu_blocked            // Otherwise, display warning menu
+#ifdef RESIDENT_IGM
+  bl xip_enter
+  nop
+#else
   mov lr, pc
   bx r1
+#endif
 
   mov r0, $0x5     // Ensure we remain in R/W mode
   bl set_cpld_mode
@@ -519,10 +555,9 @@ ingame_menu_entry:
     bic r0, $0x0ff             // Find base address, payload is always 1KB aligned
     bic r0, $0x300             // Find base address, payload is always 1KB aligned
     ldr r2, use_cheats_irq
-    cmp r2, $0
-
-    addeq r0, r0, $FLASH_IGM_TRAMP_NOCHEATS_OFF
-    addne r0, r0, $FLASH_IGM_TRAMP_CHEATS_OFF
+    bl  resolve_nor_irq_handler
+    nop
+    nop
 
 1:
   // A native IWRAM dispatcher may invoke us from its VBlank callback.
@@ -579,10 +614,10 @@ ingame_menu_entry:
   ldr r0,nor_exit_bridge
   cmp r0,#0
   beq 8f
-  mrs r0,cpsr
-  msr cpsr_c,#0xD7
-  ldr sp,use_cheats_irq
-  msr cpsr_c,r0
+  ldr r3,use_cheats_irq
+  bl  sync_nor_abort_sp
+  nop
+  nop
 8:
   // These modes are never used really.
   #define reload_part_regs(mode, off)     \
@@ -669,7 +704,7 @@ return_to_nor:
   msr cpsr_f,r2
   mov r2,#0
   ldr r3,saved_waitcnt
-  ldr pc,nor_exit_bridge
+  b   return_to_nor_clamp
 
 return_to_nor_legacy:
   msr cpsr_f,r0
@@ -681,7 +716,7 @@ return_to_nor_legacy:
   adr ip, tramp_data                 // Load pool pointer
   ldmia ip, {r0, r1, r2}             // Load r0-r2 constants needed by the trampoline code
   ldr r3, saved_waitcnt              // Load the WAITCNT value to restore.
-  sub pc, sp, $(4*5)                 // Jump to SP-20 to execute the copied insts.
+  b   return_to_nor_legacy_clamp
 
 
 ingame_menu_mid_entrypoint_cheats:
@@ -802,6 +837,10 @@ read_sdmutex:
   pop {pc}
 
 
+#ifdef RESIDENT_IGM
+.pushsection .text,"ax",%progbits
+.arm
+#endif
 // Writes the LR register for CPU undef mode (RTC register)
 def_function(set_undef_lrsp):
   mrs r2, CPSR         // Save the current CPSR
@@ -828,25 +867,51 @@ def_function(get_undef_sp):
   bx lr
 
 
+#ifdef RESIDENT_IGM
+.ltorg
+.popsection
+.pushsection .iwram.text,"ax",%progbits
+.arm
+#define reset_mode xip_set_mode
+#else
+#define reset_mode set_cpld_mode
+#endif
 // Reset routines
 def_function(reset_game):
+#ifdef RESIDENT_IGM
+  ldr r0, =xip_running_on_nor
+  ldr r0, [r0]
+  cmp r0, #0
+  blne xip_restore_nor_map
+  ldr r0, =xip_running_on_nor
+  ldr r0, [r0]
+#else
   ldr r0, running_on_nor
+#endif
   cmp r0, $0
   movne r0, $0x0       // NOR, readonly mode
   moveq r0, $0x1       // SD-RAM, Readonly mode
-  bl set_cpld_mode
+  bl reset_mode
   b clear_and_reset
 
 def_function(reset_fw):
   #ifdef SUPERCHIS_IO
     mov r0, $0x100         // Reset flash mapping
     .rept 8
-      bl set_cpld_mode
+      bl reset_mode
     .endr
   #endif
   mov r0, $0x0               // FW mapped, read-only mode
-  bl set_cpld_mode
+  bl reset_mode
   b clear_and_reset
+#undef reset_mode
+
+#ifdef RESIDENT_IGM
+.ltorg
+.popsection
+.pushsection .text,"ax",%progbits
+.arm
+#endif
 
 // Clears a buffer (4 byte aligned) in blocks of 256 bytes
 def_function(fast_mem_clr_256):
@@ -865,6 +930,12 @@ def_function(fast_mem_clr_256):
   bx lr
 
 // Copies a buffer (4 byte aligned) in blocks of 256 bytes
+#ifdef RESIDENT_IGM
+.ltorg
+.popsection
+.pushsection .iwram.text,"ax",%progbits
+.arm
+#endif
 def_function(fast_mem_cpy_256):
   push {r4-r11}
 1:
@@ -882,6 +953,10 @@ def_function(fast_mem_cpy_256):
   pop {r4-r11}
   bx lr
 
+#ifdef RESIDENT_IGM
+.ltorg
+.popsection
+#endif
 def_function(get_cheat_table):
   adr r0, cheat_table
   bic r0, $0xFF000000      // Assuming calling from IW/EWRAM, clear top bits
@@ -889,6 +964,10 @@ def_function(get_cheat_table):
   add r0, r0, r3
   bx lr
 
+#ifdef RESIDENT_IGM
+.pushsection .iwram.text,"ax",%progbits
+.arm
+#endif
 def_function(clear_and_reset):
   // Setup a proper system and SVC mode stack, not sure if the game could have borked it.
   mov r0, #0xD3
@@ -919,6 +998,10 @@ def_function(clear_and_reset):
   strb r1, [r0, #-6]
   swi 0
 clear_and_reset_end:
+#ifdef RESIDENT_IGM
+.ltorg
+.popsection
+#endif
 
 
 
@@ -1032,6 +1115,10 @@ spill_header_addr: .word 0
 scatter_game_irq_sp: .word 0
 .global nor_exit_bridge
 nor_exit_bridge: .word 0
+#ifdef RESIDENT_IGM
+// NOR 上已安装的跳板依赖这两个固定地址。
+.org 0x113c
+#endif
 .global scatter_nor_entry
 scatter_nor_entry:
   str r3,saved_waitcnt
@@ -1098,6 +1185,10 @@ scatter_borrowed:
 
 .global capacity_context
 capacity_context: .word 0
+#ifdef RESIDENT_IGM
+menu_unpack_ewram:
+  bx lr
+#else
 // Only immutable EWRAM code is packed. Execute the small input-streaming
 // decoder from private IWRAM after the game state has been fully backed up.
 .global menu_unpack_ewram
@@ -1142,5 +1233,79 @@ menu_ap_blob_end:
 compact_language_block:
   .fill MENU_LANGUAGE_RESERVE,1,0
 .pool
+#endif
+.balign 4
+resolve_nor_irq_handler:
+  mrs r3, cpsr
+  msr cpsr_c, $0xD7
+  and r4, sp, $2
+  msr cpsr_c, r3
+  cmp r4, $0
+  beq 1f
+  ldr r3, =IGM_NOR_TRAMPOLINE_ADDR
+  cmp r0, r3
+  addne r0, r0, $FLASH_IGM_TRAMP_CHEATS_OFF
+  bxne lr
+  cmp r2, $0
+  addeq r0, r0, $FLASH_IGM_TRAMP_SLOWNOR_NOCHEATS_OFF
+  addne r0, r0, $FLASH_IGM_TRAMP_SLOWNOR_CHEATS_OFF
+  bx lr
+1:
+  cmp r2, $0
+  addeq r0, r0, $FLASH_IGM_TRAMP_NOCHEATS_OFF
+  addne r0, r0, $FLASH_IGM_TRAMP_CHEATS_OFF
+  bx lr
+
+sync_nor_abort_sp:
+  mrs r0, cpsr
+  msr cpsr_c, #0xD7
+  and sp, sp, #2
+  cmp r3, #0
+  orrne sp, sp, #1
+  msr cpsr_c, r0
+  bx lr
+
+return_to_nor_clamp:
+  mrs   ip, cpsr
+  msr   cpsr_c, #0xD7
+  tst   sp, #2
+  msr   cpsr_cxs, ip
+  beq   1f
+  bic   r3, r3, #0x0090
+  bic   r3, r3, #0x0400
+  tst   r3, #0x0008
+  biceq r3, r3, #0x0004
+  orreq r3, r3, #0x0008
+1:
+  msr   cpsr_f, ip
+  ldr   pc, nor_exit_bridge
+
+return_to_nor_legacy_clamp:
+  mrs   ip, cpsr
+  msr   cpsr_c, $0xD7
+  tst   sp, $2
+  msr   cpsr_cxs, ip
+  beq   1f
+  bic   r3, r3, $0x0090
+  bic   r3, r3, $0x0400
+  tst   r3, $0x0008
+  biceq r3, r3, $0x0004
+  orreq r3, r3, $0x0008
+1:
+  msr   cpsr_f, ip
+  sub   pc, sp, $(4*5)
+.pool
+
 .global scatter_resident_end
 scatter_resident_end:
+#ifdef RESIDENT_IGM
+#undef sc_issdhc
+#undef sc_rca
+#undef spill_addr
+#undef spill_header_addr
+#undef native_irq_cpsr
+#undef scatter_read
+#undef scatter_write
+#undef scatter_restore_borrowed
+#include "menu_resident.S"
+#endif

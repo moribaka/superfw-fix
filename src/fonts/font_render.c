@@ -21,6 +21,7 @@
 #include <stdbool.h>
 
 #include "compiler.h"
+#include "font_render.h"
 #include "utf_util.h"
 #include "font_embed.h"
 #include "hangul.h"
@@ -56,13 +57,94 @@ typedef struct {
   unsigned spacing_cols;       // Number of spacing columns required after.
   unsigned nchars;             // Number of glyphs to overimpose.
   const uint16_t *data[3];     // Actual rendering data (column data).
+#ifdef RESIDENT_IGM
+  uint16_t resident_glyph[3][16];
+#endif
 } t_char_render_info;
 
 #define MISSING_CHAR    26   // "?" char, should find a better one though
 #define CHAR_SPACING     1
 
+#ifdef RESIDENT_IGM
+extern uint32_t cheat_base_addr;
+extern void xip_rom_copy(void *, const void *, unsigned);
+
+// 金手指名称继续使用完整字库。NOR 取指期间按字形读取 SDRAM 中的字库。
+static bool lookup_resident_cart_font(uint32_t code, t_char_render_info *out) {
+  const t_charblock_header *font = font_base_addr;
+  t_charblock_header header;
+  xip_rom_copy(&header, font, sizeof(header));
+  const uint8_t *base = (const uint8_t*)&font->charblks[header.block_count];
+  for (unsigned i = 0; i < header.block_count; ++i) {
+    t_charblock_info block;
+    xip_rom_copy(&block, &font->charblks[i], sizeof(block));
+    if (code < block.start_char || code > block.end_char) continue;
+    unsigned index = code - block.start_char;
+    const uint16_t *data = (const uint16_t*)(base + block.block_off);
+    out->char_width = 16;
+    out->spacing_cols = 0;
+    out->nchars = 1;
+    unsigned glyph[3] = {index, 0, 0};
+    if (block.flags & FLAG_COMP)
+      out->nchars = hangul_glyphs(index, &glyph[0], &glyph[1], &glyph[2]);
+    else if (!(block.flags & FLAG_FW16)) {
+      uint16_t entry;
+      xip_rom_copy(&entry, data + index, sizeof(entry));
+      out->char_width = 1 + (entry >> 13);
+      out->spacing_cols = CHAR_SPACING;
+      data += block.end_char - block.start_char + 1 + (entry & 0x1fff);
+      glyph[0] = 0;
+    }
+    for (unsigned j = 0; j < out->nchars; ++j) {
+      xip_rom_copy(out->resident_glyph[j], data + 16 * glyph[j], 2 * out->char_width);
+      out->data[j] = out->resident_glyph[j];
+    }
+    return true;
+  }
+  return false;
+}
+#endif
+
 // Looks up block info for a character code.
+#if defined(SUPERCHIS_IO) && !defined(NO_SUPERCARD_INIT)
+// 主菜单字库固定。等宽字形和变宽字形各保留最近一次命中的块。
+typedef struct {
+  unsigned start, count;
+  const uint16_t *data;
+} t_font_block_cache;
+static t_font_block_cache fixed_block, variable_block;
+
+static IWRAM_CODE void lookup_variable(const uint16_t *index, unsigned count,
+                                       unsigned offset, t_char_render_info *chinfo) {
+  unsigned entry = index[offset];
+  chinfo->char_width = (entry >> 13) + 1;
+  chinfo->spacing_cols = CHAR_SPACING;
+  chinfo->nchars = 1;
+  chinfo->data[0] = index + count + (entry & 0x1fff);
+}
+
+IWRAM_CODE
+#endif
 static bool lookup_chptr(uint32_t code, t_char_render_info *chinfo) {
+  #if defined(SUPERCHIS_IO) && !defined(NO_SUPERCARD_INIT)
+  if (code < 128) {
+    const t_charblock_header *ascii = (const t_charblock_header*)font_ascii_embedded;
+    const uint16_t *index = (const uint16_t*)&ascii->charblks[ascii->block_count];
+    lookup_variable(index,128,code,chinfo);
+    return true;
+  }
+  if (code - fixed_block.start < fixed_block.count) {
+    chinfo->char_width = 16;
+    chinfo->spacing_cols = 0;
+    chinfo->nchars = 1;
+    chinfo->data[0] = fixed_block.data + 16*(code-fixed_block.start);
+    return true;
+  }
+  if (code - variable_block.start < variable_block.count) {
+    lookup_variable(variable_block.data,variable_block.count,code-variable_block.start,chinfo);
+    return true;
+  }
+  #endif
   // Add here any font database pointers as you wish, they are looked up in order.
   const void *font_dblist[] = {
     font_ascii_embedded,
@@ -70,6 +152,9 @@ static bool lookup_chptr(uint32_t code, t_char_render_info *chinfo) {
   };
 
   for (unsigned j = 0; j < sizeof(font_dblist)/sizeof(font_dblist[0]); j++) {
+#ifdef RESIDENT_IGM
+    if (j && cheat_base_addr) return lookup_resident_cart_font(code, chinfo);
+#endif
     const t_charblock_header *chdat = (const t_charblock_header*)(font_dblist[j]);
 
     // Compact sparse glyphs keep full-resolution artwork with a four-byte
@@ -104,11 +189,22 @@ static bool lookup_chptr(uint32_t code, t_char_render_info *chinfo) {
           for (unsigned j = 0; j < chinfo->nchars; j++)
             chinfo->data[j] = &chptr[16 * glyphs[j]];
         } else if (chdat->charblks[i].flags & FLAG_FW16) {
+          #if defined(SUPERCHIS_IO) && !defined(NO_SUPERCARD_INIT)
+          fixed_block.start = chdat->charblks[i].start_char;
+          fixed_block.count = chdat->charblks[i].end_char - fixed_block.start + 1;
+          fixed_block.data = chptr;
+          #endif
           chinfo->char_width = 16;
           chinfo->spacing_cols = 0;   // No spacing for fixed width chars.
           chinfo->nchars = 1;
           chinfo->data[0] = &chptr[16 * code_offset];
         } else {
+          #if defined(SUPERCHIS_IO) && !defined(NO_SUPERCARD_INIT)
+          variable_block.start = chdat->charblks[i].start_char;
+          variable_block.count = chdat->charblks[i].end_char - variable_block.start + 1;
+          variable_block.data = chptr;
+          lookup_variable(chptr,variable_block.count,code_offset,chinfo);
+          #else
           // Lookup the second index (contains widths and offsets)
           uint16_t ientry = chptr[code_offset];
           const uint16_t *chdata = &chptr[chdat->charblks[i].end_char - chdat->charblks[i].start_char + 1];
@@ -117,6 +213,7 @@ static bool lookup_chptr(uint32_t code, t_char_render_info *chinfo) {
           chinfo->spacing_cols = CHAR_SPACING;
           chinfo->nchars = 1;
           chinfo->data[0] = &chdata[ientry & 0x1FFF];
+          #endif
         }
         return true;
       }
@@ -198,6 +295,9 @@ void font_menu_subset_copy(void *destination, unsigned language) {
 }
 #endif
 
+#if defined(SUPERCHIS_IO) && !defined(NO_SUPERCARD_INIT)
+IWRAM_CODE
+#endif
 unsigned font_width(const char *s) {
   unsigned pxcnt = 0;
   while (*s) {
@@ -256,6 +356,9 @@ unsigned font_width_lcap(const char *s, unsigned max_width) {
   return bcnt;
 }
 
+#if defined(SUPERCHIS_IO) && !defined(NO_SUPERCARD_INIT)
+IWRAM_CODE
+#endif
 unsigned font_width_cap(const char *s, unsigned max_width) {
   unsigned pxcnt = 0, bcnt = 0;
   while (s[bcnt]) {
@@ -313,9 +416,91 @@ static inline void vram_write(uint8_t *buffer, uint8_t value) {
 
 // Special GBA routine: handles VRAM byte writes correctly
 // Renders some text in a framebuffer (8bit indexed color)
+#if defined(SUPERCHIS_IO) && !defined(NO_SUPERCARD_INIT)
+extern void xmb_blit_columns(uint8_t *, const uint16_t *, unsigned, unsigned, unsigned);
+
+typedef struct {
+  uint8_t width, advance;
+  uint16_t columns[16];
+} t_xmb_glyph;
+
+// 主菜单字库固定，同一字号的字形可跨帧复用。字色和裁切在绘制时处理。
+static uint32_t xmb_glyph_keys[64];
+static t_xmb_glyph xmb_glyphs[64] __attribute__((section(".sbss")));
+
+static uint16_t xmb_shrink_column(uint16_t bits, unsigned height) {
+  // 把均匀分布的相邻扫描行并在一起，保留单像素横画。
+  switch (height) {
+    case 15: return (bits & 0xff) | ((bits & 0xff00) >> 1);
+    case 14: return (bits & 0xf) | ((bits & 0xff0) >> 1) | ((bits & 0xf000) >> 2);
+    case 13: return (bits & 7) | ((bits & 0xf8) >> 1) | ((bits & 0x1f00) >> 2) | ((bits & 0xe000) >> 3);
+    default: return (bits & 3) | ((bits & 0x3c) >> 1) | ((bits & 0x3c0) >> 2) |
+                    ((bits & 0x3c00) >> 3) | ((bits & 0xc000) >> 4);
+  }
+}
+
+static void xmb_resize_glyph(t_xmb_glyph *glyph, uint32_t code, unsigned height) {
+  t_char_render_info ch;
+  if (!lookup_chptr(code,&ch)) lookup_chptr(MISSING_CHAR,&ch);
+  unsigned width = (ch.char_width*height+8)/16;
+  glyph->width = width;
+  glyph->advance = width + ch.spacing_cols;
+  unsigned phase = 0, out = 0;
+  uint16_t bits = 0;
+  for (unsigned col = 0; col < ch.char_width; ++col) {
+    for (unsigned part = 0; part < ch.nchars; ++part)
+      bits |= ch.data[part][col];
+    phase += width;
+    if (phase >= ch.char_width) {
+      glyph->columns[out++] = xmb_shrink_column(bits,height);
+      phase -= ch.char_width;
+      bits = 0;
+    }
+  }
+}
+
+IWRAM_CODE
+void xmb_draw_text_range(const char *s, uint8_t *buffer, unsigned skip, unsigned maxcols,
+                         uint8_t color, unsigned height) {
+  if (height == 16) {
+    draw_text_idx8_bus16_range(s,buffer,skip,maxcols,240,color);
+    return;
+  }
+  buffer += ((16-height)/2)*240;
+  while (*s && maxcols) {
+    uint32_t code = utf8_decode(s);
+    s += utf8_chlen(s);
+    uint32_t key = (height << 24) | code;
+    unsigned slot = (code ^ (code >> 6) ^ (height*19)) & 63;
+    t_xmb_glyph *glyph = &xmb_glyphs[slot];
+    if (xmb_glyph_keys[slot] != key) {
+      xmb_resize_glyph(glyph,code,height);
+      xmb_glyph_keys[slot] = key;
+    }
+    if (skip >= glyph->advance) {
+      skip -= glyph->advance;
+      continue;
+    }
+    unsigned visible = glyph->width > skip ? glyph->width-skip : 0;
+    if (visible > maxcols) visible = maxcols;
+    if (visible)
+      xmb_blit_columns(buffer,glyph->columns+skip,visible,color,240);
+    unsigned advance = glyph->advance-skip;
+    if (advance >= maxcols) break;
+    buffer += advance;
+    maxcols -= advance;
+    skip = 0;
+  }
+}
+
+IWRAM_CODE
+#endif
 void draw_text_idx8_bus16_range(const char *s, uint8_t *buffer, unsigned skip, unsigned maxcols, unsigned pitch, uint8_t color) {
   uint8_t *buf_max = &buffer[maxcols];
   while (*s) {
+    #if defined(SUPERCHIS_IO) && !defined(NO_SUPERCARD_INIT)
+    if (buffer >= buf_max) return;
+    #endif
     t_char_render_info chinfo;
     uint32_t code = utf8_decode(s);
     if (!lookup_chptr(code, &chinfo))
@@ -327,6 +512,17 @@ void draw_text_idx8_bus16_range(const char *s, uint8_t *buffer, unsigned skip, u
     if (skip && skip >= totalcols) {
       skip -= totalcols;
     } else {
+      #if defined(SUPERCHIS_IO) && !defined(NO_SUPERCARD_INIT)
+      {
+        unsigned offset = skip < ncols ? skip : ncols;
+        unsigned visible = ncols - offset;
+        if (visible > (unsigned)(buf_max-buffer)) visible = buf_max-buffer;
+        for (unsigned part=0; visible && part<chinfo.nchars; ++part)
+          xmb_blit_columns(buffer,chinfo.data[part]+offset,visible,color,pitch);
+        buffer += visible;
+        skip -= offset;
+      }
+      #else
       for (unsigned i = 0; i < ncols; i++) {
         if (buffer >= buf_max)
           return;
@@ -345,6 +541,7 @@ void draw_text_idx8_bus16_range(const char *s, uint8_t *buffer, unsigned skip, u
             vram_write(&buffer[pitch * j], color);
         buffer++;
       }
+      #endif
 
       // Add optional columns of empty space
       unsigned space_skip = chinfo.spacing_cols >= skip ? chinfo.spacing_cols - skip :
@@ -365,6 +562,10 @@ void draw_text_idx8_bus16(const char *s, uint8_t *buffer, unsigned pitch, uint8_
       lookup_chptr(MISSING_CHAR, &chinfo);
 
     unsigned ncols = chinfo.char_width;
+    #if defined(SUPERCHIS_IO) && !defined(NO_SUPERCARD_INIT)
+    for (unsigned part = 0; part < chinfo.nchars; ++part)
+      xmb_blit_columns(buffer, chinfo.data[part], ncols, color, pitch);
+    #else
     for (unsigned i = 0; i < ncols; i++) {
       uint16_t ch = chinfo.data[0][i];
       for (unsigned c = 1; c < chinfo.nchars; c++)
@@ -375,6 +576,7 @@ void draw_text_idx8_bus16(const char *s, uint8_t *buffer, unsigned pitch, uint8_
         if (ch & (1 << j))
           vram_write(&buffer[pitch * j + i], color);
     }
+    #endif
 
     // Add optional columns of empty space
     buffer += ncols + chinfo.spacing_cols;

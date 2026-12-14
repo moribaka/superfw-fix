@@ -55,7 +55,7 @@ _Static_assert(ROM_SCAN_LINKS_ADDR + 4096 <= GBA_ROM_BASE + ROM_OFF_USRPATCH_DB,
 
 // Each aligned word is fetched once by the shared discovery loop. Only
 // candidates enter the existing full validators; no ROM regions are omitted.
-ARM_CODE IWRAM_CODE NOINLINE
+ARM_CODE NOINLINE
 static void scan_index_word(
     t_scan_index *index, unsigned offset, uint32_t word) {
   if (!word || word == UINT32_MAX) return;
@@ -239,7 +239,7 @@ bool patch_igm_supported(const t_patch *patch, bool nor) {
 #define GUESS_FLASH128       (1 << 4)
 
 // Savetype function signatures.
-#include "save_signatures.h"
+#include "hack_save_signatures.h"
 
 #define THUMB_LDR_BACKOFF    256      // 8bit imm (scaled by 4 really)
 #define ARM_LDR_BACKOFF     1024      // 12bit imm (not scaled)
@@ -276,7 +276,7 @@ bool patch_igm_supported(const t_patch *patch, bool nor) {
 
 // TODO Not use memmove32 (arm-thumb jumps)
 
-ARM_CODE IWRAM_CODE NOINLINE
+ARM_CODE NOINLINE
 static bool match_sig_prefix(const uint32_t *p, unsigned available, const uint16_t *sig, unsigned sigsize) {
   if (available < sigsize)
     return false;
@@ -323,7 +323,7 @@ static bool find_arm_ldrpc(const uint32_t *rom, unsigned start, unsigned target)
   return false;
 }
 
-ARM_CODE IWRAM_CODE NOINLINE
+ARM_CODE NOINLINE
 static void push_save_handler(t_patch_builder *builder, unsigned savetype, unsigned hndltype, uint32_t addr) {
   if (!reserve_operation(builder))
     return;
@@ -810,46 +810,41 @@ void patchengine_init(t_patch_builder *patchb, unsigned filesize) {
   memcpy(patchb->p.prgs[3].data, flash128_stub, sizeof(flash128_stub));
 }
 
-IWRAM_CODE NOINLINE unsigned patchengine_select_save_reference(const t_patch_builder *builder, const uint8_t *database) {
+NOINLINE unsigned patchengine_select_save_reference(const t_patch_builder *builder, const uint8_t *database) {
   unsigned guess = builder->save_type_guess;
-  if (!builder->enhanced_waitcnt || !guess || !(guess & (guess - 1)) || !database ||
-      *(const uint32_t*)database != 0x31424450 || *(const uint32_t*)(database + 4) != 0x00010000)
+  if (!builder->enhanced_waitcnt || !(guess & (guess - 1)) || !database)
     return SaveTypeNone;
-  unsigned count = *(const uint32_t*)(database + 8);
-  const uint32_t *records = (const uint32_t*)(database + 1024 + 512 * *(const uint32_t*)(database + 12));
-  for (unsigned entry = 0; entry < count; entry++) {
-    const uint8_t *index = database + 1024 + entry * 8;
-    if (memcmp(index, builder->reference_key, 5))
-      continue;
-    const uint32_t *record = records + (*(const uint32_t*)(index + 4) >> 8);
-    unsigned header = *record++, mode = header >> 13 & 7;
-    unsigned opcode = mode == SaveTypeEEPROM4K || mode == SaveTypeEEPROM64K ? 8 :
-                      mode == SaveTypeFlash512K || mode == SaveTypeFlash1024K ? 9 : 0;
-    if (!opcode || (opcode == 8 && builder->sram_patch_functions == 3))
-      return SaveTypeNone;
-    unsigned reference_count = header >> 8 & 31, found = 0;
-    record += header & 255;
-    for (unsigned position = 0; position < reference_count; ) {
-      uint32_t expected = record[position];
-      unsigned argument = expected >> 25 & 7;
-      unsigned role = argument == 0 ? 1 : opcode == 8 && argument == 1 ? 2 :
-                      opcode == 9 && (argument == 3 || argument == 4) ? 2 : 0;
-      if (expected >> 28 == opcode && role) {
-        for (unsigned current = 0; current < builder->p.save_ops; ) {
-          uint32_t operation = builder->p.op[builder->p.wcnt_ops + current];
-          if (operation == expected)
-            found |= role;
-          current += save_operation_span(operation);
-        }
+
+  const uint32_t *record = patchmem_record_lookup(builder->reference_key, database);
+  if (!record)
+    return SaveTypeNone;
+
+  unsigned header = *record++, mode = header >> 13 & 7;
+  unsigned opcode = mode == SaveTypeEEPROM4K || mode == SaveTypeEEPROM64K ? 8 :
+                    mode == SaveTypeFlash512K || mode == SaveTypeFlash1024K ? 9 : 0;
+  if (!opcode || (opcode == 8 && builder->sram_patch_functions == 3))
+    return SaveTypeNone;
+  unsigned reference_count = header >> 8 & 31, found = 0;
+  record += header & 255;
+  for (unsigned position = 0; position < reference_count; ) {
+    uint32_t expected = record[position];
+    unsigned argument = expected >> 25 & 7;
+    unsigned role = argument == 0 ? 1 : opcode == 8 && argument == 1 ? 2 :
+                    opcode == 9 && (argument == 3 || argument == 4) ? 2 : 0;
+    if (expected >> 28 == opcode && role) {
+      for (unsigned current = 0; current < builder->p.save_ops; ) {
+        uint32_t operation = builder->p.op[builder->p.wcnt_ops + current];
+        if (operation == expected)
+          found |= role;
+        current += save_operation_span(operation);
       }
-      position += save_operation_span(expected);
     }
-    return found == 3 ? mode : SaveTypeNone;
+    position += save_operation_span(expected);
   }
-  return SaveTypeNone;
+  return found == 3 ? mode : SaveTypeNone;
 }
 
-static IWRAM_CODE NOINLINE unsigned select_save_reference(const t_patch_builder *builder) {
+static NOINLINE unsigned select_save_reference(const t_patch_builder *builder) {
   if (!builder->enhanced_waitcnt || !(builder->save_type_guess & (builder->save_type_guess - 1)))
     return SaveTypeNone;
 #ifdef __GBA__
@@ -902,6 +897,11 @@ static void note_padding_run(t_patch_builder *builder, unsigned end) {
 }
 
 void patchengine_finalize(t_patch_builder *patchb) {
+  if (!patchb->enhanced_waitcnt) {
+    patchengine_finalize_standard(patchb);
+    return;
+  }
+
   for (unsigned index = 0; index < patchb->p.save_ops;
        index += save_operation_span(patchb->p.op[patchb->p.wcnt_ops + index])) {
     uint32_t *operation = patchb->p.op + patchb->p.wcnt_ops + index;
@@ -1291,8 +1291,11 @@ static NOINLINE bool process_save_candidate(const uint32_t *rom, unsigned romsiz
   return !patchb->failed;
 }
 
-ARM_CODE IWRAM_CODE NOINLINE
+ARM_CODE NOINLINE
 bool patchengine_process_rom(const uint32_t *rom, unsigned romsize, t_patch_builder *patchb, void(*progresscb)(unsigned)) {
+  if (!patchb->enhanced_waitcnt)
+    return patchengine_process_standard(rom, romsize, patchb, progresscb);
+
   if (patchb->enhanced_waitcnt && !patchb->processed_bytes && romsize >= 192) {
     memcpy(patchb->reference_key, (const uint8_t*)rom + 0xAC, 4);
     patchb->reference_key[4] = ((const uint8_t*)rom)[0xBC];

@@ -17,8 +17,12 @@
  */
 
 #include "utf_util.h"
+#include "compiler.h"
 
 // Decodes the pointed string and returns the number of bytes it takes.
+#if defined(SUPERCHIS_IO) && !defined(NO_SUPERCARD_INIT)
+IWRAM_CODE
+#endif
 unsigned utf8_chlen(const char *s) {
   uint8_t fchar = (uint8_t)*s;
 
@@ -43,6 +47,9 @@ unsigned utf8_strlen(const char *s) {
 }
 
 // Decodes a utf-8 character into its u32 respresentation
+#if defined(SUPERCHIS_IO) && !defined(NO_SUPERCARD_INIT)
+IWRAM_CODE
+#endif
 uint32_t utf8_decode(const char *s) {
   const uint8_t *uchar = (uint8_t*)s;
 
@@ -122,9 +129,16 @@ unsigned unicodeorder(unsigned cp) {
 // Given an utf-8 encoded string, produces an utf-16-like encoded string that
 // can be used for sorting (ie. lexicographic sorting).
 // Our utf-6-like encoding is just utf-8 but using 16 bit (prefix encoding)
-void sortable_utf8_u16(const char *s8, uint16_t *s16) {
+unsigned sortable_utf8_u16(const char *s8, uint16_t *s16) {
+  const char *start = s8;
   while (*s8) {
-    uint32_t code = utf8_decode(s8);
+    uint32_t code = (uint8_t)*s8;
+    if (code < 128) {
+      *s16++ = unicodeorder(code);
+      ++s8;
+      continue;
+    }
+    code = utf8_decode(s8);
     code = unicodeorder(code);
 
     if (code < 0x8000)
@@ -137,5 +151,6 @@ void sortable_utf8_u16(const char *s8, uint16_t *s16) {
     s8 += utf8_chlen(s8);
   }
   *s16 = 0;
+  return s8-start;
 }
 

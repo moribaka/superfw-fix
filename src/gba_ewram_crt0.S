@@ -13,6 +13,11 @@ entrypoint:
     // Ensure we run at the right address (due to mirroring)
     ldr pc, [pc, #-4]
     .word 1f
+#ifdef SUPERCHIS_IO
+    .global menu_flash_body
+menu_flash_body:
+    .word 0,0
+#endif
 
 1:
     // Disable interrupts

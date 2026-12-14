@@ -237,6 +237,87 @@ ewram_test_zone:
 .section .iwram.text, "ax", %progbits
 .balign 4
 
+#ifdef SUPERCHIS_IO
+// 相邻两列共用一次 VRAM 半字读写。奇数起点和末尾单列分别处理。
+START_ARM_FUNC(xmb_blit_columns)
+  push {r4-r11}
+  ldr r9, [sp, #32]
+  orr r10, r3, r3, lsl #8
+  mov ip, #0x100
+  add ip, ip, #1
+1:
+  ldrh r4, [r1], #2
+  cmp r2, #1
+  beq 4f
+  tst r0, #1
+  bne 4f
+  ldrh r5, [r1], #2
+  // 每列取八行放入低、高字节。上半部和下半部共用绘制循环。
+  and r6, r4, #0xff
+  orr r6, r6, r5, lsl #8
+  mov r7, r0
+  bic r5, r5, #0xff
+  orr r5, r5, r4, lsr #8
+3:
+  .irp bit,0,1,2,3,4,5,6,7
+    .if \bit == 0
+      ands r8, ip, r6
+    .else
+      ands r8, ip, r6, lsr #\bit
+    .endif
+    // 将两个点分别展开为字节掩码，只替换着色像素。
+    rsbne r8, r8, r8, lsl #8
+    ldrneh r11, [r7]
+    eorne r11, r11, r10
+    bicne r11, r11, r8
+    eorne r11, r11, r10
+    strneh r11, [r7]
+    add r7, r7, r9
+  .endr
+  movs r6, r5
+  mov r5, #0
+  bne 3b
+  add r0, r0, #2
+  subs r2, r2, #2
+  bne 1b
+  b 5f
+4:
+  tst r0, #1
+  moveq r5, #0xff00
+  movne r5, #0xff
+  moveq r6, r3
+  movne r6, r3, lsl #8
+  bic r7, r0, #1
+2:
+  .rept 4
+    movs r4, r4, lsr #1
+    ldrcsh r8, [r7]
+    andcs r8, r8, r5
+    orrcs r8, r8, r6
+    strcsh r8, [r7]
+    add r7, r7, r9
+  .endr
+  cmp r4, #0
+  bne 2b
+  add r0, r0, #1
+  subs r2, r2, #1
+  bne 1b
+5:
+  pop {r4-r11}
+  bx lr
+
+// r2 是连续的 32 字节块数，播放音效时由 CPU 搬运。
+START_ARM_FUNC(xmb_copy_background)
+  push {r4-r10}
+1:
+  ldmia r1!, {r3-r10}
+  stmia r0!, {r3-r10}
+  subs r2, r2, #1
+  bne 1b
+  pop {r4-r10}
+  bx lr
+#endif
+
 // Slower copy to ROM routine. Performs checks on the written data.
 START_ARM_FUNC(rom_copy_write16)
   push {r4-r11}

@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
-source = (root / 'src/menu_messages.h').read_text(encoding='utf-8')
+source = (root / 'src/autogen/menu_messages.h').read_text(encoding='utf-8')
 rows = []
 lines = ['// Generated from menu_messages.h; glyphs remain in the existing font pack.']
 for name, body in re.findall(r'msg_(\w+)\[\] = \{(.*?)\};', source, re.S):

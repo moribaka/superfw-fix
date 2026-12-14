@@ -2,6 +2,7 @@
 import json
 import struct
 import subprocess
+import sys
 from pathlib import Path
 import os
 
@@ -12,20 +13,27 @@ COMPACT_RUNTIME_RESERVE = 84708
 FULL_RUNTIME_RESERVE = 213052
 
 
-def generate():
+def menu_symbols(elf):
+    dump = subprocess.check_output(
+        [os.environ.get('CROSS_COMPILE','arm-none-eabi-')+'nm', '-n', str(SRC/elf)], text=True)
+    return {p[2]: int(p[0], 16) for line in dump.splitlines() if len(p := line.split()) == 3}
+
+
+def generate(nor_elf=None):
     OUT.mkdir(parents=True, exist_ok=True)
     payload = (SRC/'ingamemenu.payload').read_bytes()
-    symbols_text = subprocess.check_output(
-        [os.environ.get('CROSS_COMPILE','arm-none-eabi-')+'nm', '-n', str(SRC/'ingamemenu.elf')], text=True)
-    symbols = {p[2]: int(p[0], 16) for line in symbols_text.splitlines() if len(p := line.split()) == 3}
+    symbols = menu_symbols('ingamemenu.elf')
+    # NOR 切换映射后，跳板必须落到加载器实际安装的菜单入口。
+    nor = menu_symbols(nor_elf) if nor_elf else symbols
     nor_defines = {
-        'MENU_NOR_ENTRY': 0x09000000+symbols['scatter_nor_entry']-0x02000000,
-        'MENU_NOR_CHEATS': 0x09000000+symbols['scatter_nor_cheats']-0x02000000,
-        'MENU_NOR_HOOK_HANDLER': symbols['ingame_menu_entrypoint_nocheats']-0x02000000,
-        'MENU_NOR_EXPLICIT_ENTRY': symbols['ingame_menu_entry']-0x02000000,
-        'MENU_NOR_ENTRY_FIELD': symbols['explicit_menu_entry']-0x02000000,
+        'MENU_NOR_ENTRY': 0x09000000+nor['scatter_nor_entry']-0x02000000,
+        'MENU_NOR_CHEATS': 0x09000000+nor['scatter_nor_cheats']-0x02000000,
+        'MENU_NOR_HOOK_HANDLER': nor['ingame_menu_entrypoint_nocheats']-0x02000000,
+        'MENU_NOR_EXPLICIT_ENTRY': nor['ingame_menu_entry']-0x02000000,
+        'MENU_NOR_ENTRY_FIELD': nor['explicit_menu_entry']-0x02000000,
     }
-    (SRC/'src/menu_nor_offsets.h').write_text('\n'.join('#define %s 0x%X'%kv for kv in nor_defines.items())+'\n')
+    nor_header = ''.join(f'#define {name} 0x{value:X}\n' for name, value in nor_defines.items())
+    (SRC/'src/menu_nor_offsets.h').write_bytes(nor_header.encode('ascii'))
     arm=os.environ.get('CROSS_COMPILE','arm-none-eabi-')
     subprocess.run([
         os.environ.get('CC',arm+'gcc'),'-Isrc','-nostdlib','-Wl,-Ttext=0','src/ingame_nor_scatter.S','-o','ingame_nor_scatter.elf'],cwd=SRC,check=True,capture_output=True)
@@ -45,8 +53,7 @@ def generate():
     (SRC/'ingamemenu.size.S').write_text('.word %d\n'%len(payload))
     full_payload=payload
     compact_raw=(SRC/'ingamemenu.compact.raw').read_bytes()
-    compact_names=subprocess.check_output([os.environ.get('CROSS_COMPILE','arm-none-eabi-')+'nm','-n',str(SRC/'ingamemenu.compact.elf')],text=True)
-    compact_symbols={p[2]:int(p[0],16) for line in compact_names.splitlines() if len(p:=line.split())==3}
+    compact_symbols=menu_symbols('ingamemenu.compact.elf')
     assert resident==7168
     for name in ('scatter_layout','scatter_borrowed','spill_header_addr','nor_exit_bridge','capacity_context','ingame_menu_entry','scatter_resident_end'):
         assert symbols[name]==compact_symbols[name],name
@@ -77,6 +84,27 @@ def generate():
     (SRC/'ingamemenu.compact.head').write_bytes(compact_payload[:resident])
     (SRC/'ingamemenu.compact.body').write_bytes(compact_payload[resident:])
     (SRC/'ingamemenu.compact.size.S').write_text('.word %d\n'%len(compact_payload))
+    (SRC/'ingamemenu.compact.flash').write_bytes(compact_raw[resident:ewram])
+    subprocess.run([os.environ.get('CC',arm+'gcc'),'-mcpu=arm7tdmi','-c','src/menu_flash_fetch.S',
+                    '-o','menu_flash_fetch.o'],cwd=SRC,check=True)
+    subprocess.run([arm+'objcopy','-O','binary','-j','.text','menu_flash_fetch.o','menu_flash_fetch.bin'],
+                   cwd=SRC,check=True)
+    fetch_symbols=subprocess.check_output([arm+'nm','-n','menu_flash_fetch.o'],cwd=SRC,text=True)
+    config=next(int(p[0],16) for line in fetch_symbols.splitlines()
+                if len(p:=line.split())==3 and p[2]=='fetch_config')
+    fetch_size=(SRC/'menu_flash_fetch.bin').stat().st_size
+    flash_metadata={
+        'MENU_FLASH_COPY_SIZE_OFFSET': symbols['full_menu_copy_size']-0x02000000,
+        'MENU_FLASH_BODY_LOAD_OFFSET': symbols['full_menu_body_load']-0x02000000,
+        'MENU_FLASH_CONFIG_OFFSET': config,
+        'MENU_FLASH_FETCH_SIZE': fetch_size,
+        'MENU_FLASH_FULL_EWRAM_SIZE': symbols['__EWRAM_SIZE__'],
+        'MENU_FLASH_COMPACT_EWRAM_SIZE': ewram,
+        'MENU_FLASH_FULL_IWRAM_SIZE': (symbols['__IWRAM_SIZE__']+31)&~31,
+        'MENU_FLASH_COMPACT_IWRAM_SIZE': (iwram+31)&~31,
+    }
+    assert all(symbols[n]==compact_symbols[n] for n in ('full_menu_copy_size','full_menu_body_load'))
+    (SRC/'src/menu_flash_offsets.h').write_text(''.join(f'#define {n} {v}u\n' for n,v in flash_metadata.items()))
     fields = {n: symbols[n]-0x02000000 for n in ('scatter_layout', 'scatter_borrowed', 'spill_header_addr', 'nor_exit_bridge', 'capacity_context', 'ingame_menu_entry')}
     metadata = ['/* Linked menu offsets, regenerated with every menu build. */', '#define MENU_SCATTER_RESIDENT_SIZE %du' % resident]
     metadata += ['#define MENU_%s_OFFSET %du'%(name.upper(),value) for name,value in image_fields.items()]
@@ -84,4 +112,4 @@ def generate():
     metadata.append('#define MENU_NOR_EXIT_OFFSET %du'%bridge['mirror_exit'])
     (SRC/'src/menu_layout_offsets.h').write_text('\n'.join(metadata)+'\n')
 
-if __name__ == '__main__': generate()
+if __name__ == '__main__': generate(*sys.argv[1:])

@@ -45,6 +45,15 @@
   #define SRAM_MAP_BANK(bank) set_supercard_mode(MAPPED_SDRAM, (bank) ? true : false, true)
 #endif
 
+static inline void save_file_bus_mode(void) {
+#ifdef RESIDENT_IGM
+  extern void xip_set_mode(unsigned mode);
+  xip_set_mode(6);
+#else
+  set_supercard_mode(MAPPED_SDRAM, true, true);
+#endif
+}
+
 // Writes data to SRAM, write may not cross a bank boundary.
 void write_sram_buffer(const uint8_t *buffer, unsigned offset, unsigned len) {
   SRAM_MAP_BANK(offset / SRAM_BANK_SIZE);
@@ -53,7 +62,7 @@ void write_sram_buffer(const uint8_t *buffer, unsigned offset, unsigned len) {
   for (unsigned i = 0; i < len; i++)
     SRAM_BASE_U8[offset + i] = buffer[i];
 
-  set_supercard_mode(MAPPED_SDRAM, true, true);
+  save_file_bus_mode();
 }
 
 void read_sram_buffer(uint8_t *buffer, unsigned offset, unsigned len) {
@@ -63,7 +72,7 @@ void read_sram_buffer(uint8_t *buffer, unsigned offset, unsigned len) {
   for (unsigned i = 0; i < len; i++)
     buffer[i] = SRAM_BASE_U8[offset + i];
 
-  set_supercard_mode(MAPPED_SDRAM, true, true);
+  save_file_bus_mode();
 }
 
 bool load_save_sram(const char *savefn) {
@@ -84,7 +93,7 @@ bool load_save_sram(const char *savefn) {
     }
 
     write_sram_buffer(buf, i, rdbytes);
-    set_supercard_mode(MAPPED_SDRAM, true, true);
+    save_file_bus_mode();
 
     if (rdbytes < sizeof(buf))
       break;   // EOF
@@ -132,7 +141,7 @@ bool write_save_sram(const char *fn) {
     SRAM_MAP_BANK(bank);
     for (unsigned j = 0; j < 1024; j++)
       tmpbuf[j] = sram_ptr[j];
-    set_supercard_mode(MAPPED_SDRAM, true, true);
+    save_file_bus_mode();
 
     res = f_write(&fd, tmpbuf, sizeof(tmpbuf), &wrbytes);
     if (res != FR_OK || wrbytes != sizeof(tmpbuf)) {
@@ -167,7 +176,7 @@ bool compare_save_sram(const char *fn) {
     for (unsigned j = 0; j < 1024; j++)
       if (tmpbuf[j] != sram_ptr[j])
         mism = true;
-    set_supercard_mode(MAPPED_SDRAM, true, true);
+    save_file_bus_mode();
   }
   f_close(&fd);
 
@@ -342,7 +351,7 @@ void erase_sram() {
     for (unsigned i = 0; i < SRAM_BANK_SIZE; i++)
       SRAM_BASE_U8[i] = 0xFF;
   }
-  set_supercard_mode(MAPPED_SDRAM, true, true);
+  save_file_bus_mode();
 }
 
 bool file_is_contiguous(const char *fn, LBA_t *lba) {

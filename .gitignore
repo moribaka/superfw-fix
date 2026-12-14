@@ -1,3 +1,4 @@
+src/autogen/*
 *.gba
 *.elf
 *.comp
@@ -29,6 +30,15 @@ __pycache__/
 *.raw
 ingamemenu.size.S
 ingamemenu.compact.size.S
+ingamemenu.compact.flash
+ingame.resident.*.flash
+ingame.resident.*.stage
+ingame.resident.fonts
+menu_flash_fetch.bin
+res/hack-enhanced-2.db
+src/menu_flash_offsets.h
+src/menu_resident_offsets.h
+src/patch_library_offsets.h
 tools/igm-test-patcher.py
 tools/nor-manager.py
 tools/dldipatcher.c

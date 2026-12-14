@@ -13,7 +13,7 @@ static inline uint32_t rtc_speed_pack(unsigned speed) {
   return (speed << 16) | steps[speed];
 }
 
-static inline unsigned rtc_speed_unpack(uint32_t state) {
+static inline __attribute__((always_inline)) unsigned rtc_speed_unpack(uint32_t state) {
   unsigned speed = (state >> 16) & 255;
   return speed < RTC_SPEED_CNT ? speed : 0;
 }

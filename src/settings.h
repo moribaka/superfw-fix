@@ -41,6 +41,13 @@ typedef struct {
 #define THEME_COUNT 6
 extern const t_theme_colors themes[THEME_COUNT];
 
+// XMB 的背景和滑动渐变占用 32..255，给加载器留出连续八色。
+#ifdef SUPERCHIS_IO
+#define ING_PALETTE_BASE 24
+#else
+#define ING_PALETTE_BASE 240
+#endif
+
 extern const t_combo_key hotkey_list[13];
 #define hotkey_listcnt (sizeof(hotkey_list)/sizeof(hotkey_list[0]))
 
@@ -80,6 +87,7 @@ extern uint8_t boot_bios_splash;
 extern uint8_t use_slowld;
 extern uint8_t use_fastew;
 extern uint8_t use_verify_nor;
+extern uint8_t use_slow_nor;
 extern uint8_t save_path_default;
 extern uint8_t save_path_nor_default;
 extern uint8_t state_path_default;

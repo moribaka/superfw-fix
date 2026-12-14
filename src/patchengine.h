@@ -28,6 +28,11 @@
 #define MAX_PATCH_OPS           128   // (artifically limited to save memory)
 #define MAX_PATCH_PRG             4   // Only 4 programs can be encoded so far
 #define PATCH_NATIVE_FLASH_READ_OPCODE 6
+#define PATCH_RESIDENT_MENU_SRAM_ONLY 0x8000
+
+// 官方库的日期写入编号 4 在旧加强补丁里依赖游戏内月份表。
+// 普通引擎与官方库统一使用自带月份表的实现。
+#define RTC_STANDARD_SETDATETIME 6
 
 typedef struct {
   uint32_t length;
@@ -98,6 +103,7 @@ typedef struct {
 
 void patchmem_dbinfo(const uint8_t *dbptr, uint32_t *pcnt, char *version, char *date, char *creator);
 // Lookup routines (builtin, on-disk, etc).
+const uint32_t *patchmem_record_lookup(const uint8_t *gamecode, const uint8_t *dbptr);
 bool patchmem_lookup(const uint8_t *gamecode, const uint8_t *dbptr, t_patch *pdata);
 // Actual patching magic
 bool patch_rtc_supported(const t_patch *patch);
@@ -111,6 +117,9 @@ void payload_apply_rom(uint8_t *buffer, unsigned bufsize, uint32_t baseaddr,
 
 void patchengine_init(t_patch_builder *patch, unsigned filesize);
 void patchengine_finalize(t_patch_builder *patch);
+void patchengine_finalize_standard(t_patch_builder *patch);
+bool patchengine_process_standard(const uint32_t *rom, unsigned romsize, t_patch_builder *patch,
+                                  void (*progresscb)(unsigned));
 unsigned patchengine_select_save_reference(const t_patch_builder *builder, const uint8_t *database);
 // Generates a patch set from a given ROM.
 bool patchengine_process_rom(const uint32_t *rom, unsigned romsize, t_patch_builder *patch, void(*progresscb)(unsigned));

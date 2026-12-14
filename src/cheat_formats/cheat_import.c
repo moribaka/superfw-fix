@@ -17,7 +17,7 @@ typedef struct {
   } lib[1000];
   uint32_t raw_count;
   uint32_t raw[2 * CHEAT_OP_LIMIT];
-  char title[1024];
+  char title[CHEAT_TITLE_BYTES];
 } Workspace;
 _Static_assert(sizeof(Workspace) < CHEAT_WORK_SIZE, "Import arena capacity");
 extern const uint8_t __VM_START__[], __VM_END__[];

@@ -22,11 +22,15 @@ extern uint16_t patch_rtc_probe[];
 extern uint16_t patch_rtc_getstatus[];
 extern uint16_t patch_rtc_gettimedate[];
 extern uint16_t patch_rtc_settimedate[];
+extern uint16_t patch_rtc_settime[];
+extern uint16_t patch_rtc_setdatetime[];
 extern uint16_t patch_rtc_reset[];
 extern const uint32_t patch_rtc_probe_size;
 extern const uint32_t patch_rtc_getstatus_size;
 extern const uint32_t patch_rtc_gettimedate_size;
 extern const uint32_t patch_rtc_settimedate_size;
+extern const uint32_t patch_rtc_settime_size;
+extern const uint32_t patch_rtc_setdatetime_size;
 extern const uint32_t patch_rtc_reset_size;
 
 // EEPROM patches

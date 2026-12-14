@@ -46,6 +46,53 @@
 #include "flash_mgr.h"
 #include "flash.h"
 
+#ifdef SUPERCHIS_IO
+#include "menu_flash_offsets.h"
+#ifdef HACK_ENHANCED_2
+#include "menu_resident_offsets.h"
+#endif
+extern const uint32_t menu_flash_body[2];
+extern const uint8_t menu_flash_fetch[];
+
+unsigned ingame_menu_body_savings(bool compact) {
+  if (!menu_flash_body[compact]) return 0;
+  unsigned payload = compact ? ingame_menu_compact_full_size : ingame_menu_payload_size;
+  unsigned iwram = compact ? MENU_FLASH_COMPACT_IWRAM_SIZE : MENU_FLASH_FULL_IWRAM_SIZE;
+  return payload - (MENU_SCATTER_RESIDENT_SIZE + MENU_FLASH_FETCH_SIZE + iwram);
+}
+
+static void copy_flash_menu_data(uint32_t base, bool compact) {
+  unsigned iwram = compact ? MENU_FLASH_COMPACT_IWRAM_SIZE : MENU_FLASH_FULL_IWRAM_SIZE;
+  unsigned offset = MENU_SCATTER_RESIDENT_SIZE + MENU_FLASH_FETCH_SIZE;
+  const uint32_t *head = (const uint32_t*)(compact ? &ingame_menu_compact_payload : &ingame_menu_payload);
+  unsigned old_offset = head[MENU_MENU_DATA_OFFSET_OFFSET/4];
+  const uint8_t *body = (const uint8_t*)(compact ? 0x09F10000 : 0x09F00000);
+  memmove32((void*)(base+offset),body+old_offset-MENU_SCATTER_RESIDENT_SIZE,iwram);
+  memcpy32((void*)(base+MENU_SCATTER_RESIDENT_SIZE),menu_flash_fetch,MENU_FLASH_FETCH_SIZE);
+}
+
+static void set_flash_menu_entry(uint32_t base, bool compact, unsigned savings, const uint8_t *normap) {
+  uint32_t *head=(uint32_t*)base;
+  unsigned payload=compact ? ingame_menu_compact_full_size : ingame_menu_payload_size;
+  unsigned ewram=compact ? MENU_FLASH_COMPACT_EWRAM_SIZE : MENU_FLASH_FULL_EWRAM_SIZE;
+  uint32_t *config=(uint32_t*)(base+MENU_SCATTER_RESIDENT_SIZE+MENU_FLASH_CONFIG_OFFSET);
+  config[0]=menu_flash_body[compact];
+  config[1]=ewram-MENU_SCATTER_RESIDENT_SIZE;
+  if (normap) {
+    config[2]=parse32le(normap);
+    config[3]=parse32le(normap+4);
+  }
+  head[MENU_MENU_STORAGE_SIZE_OFFSET/4]=payload-savings;
+  head[MENU_MENU_DATA_OFFSET_OFFSET/4]=MENU_SCATTER_RESIDENT_SIZE+MENU_FLASH_FETCH_SIZE;
+  // 保留原现场保存和返回代码，仅改 EWRAM 正文的搬运入口。
+  head[MENU_FLASH_COPY_SIZE_OFFSET/4]=0xe3a02b07; // mov r2,#7168
+  uint32_t *load=&head[MENU_FLASH_BODY_LOAD_OFFSET/4];
+  load[0]=0xe28fe004; // add lr,pc,#4
+  load[1]=0xe51ff004; // ldr pc,[pc,#-4]
+  load[2]=base+MENU_SCATTER_RESIDENT_SIZE;
+}
+#endif
+
 // Here we have the ROM loading routines.
 
 #define LOAD_BS     (8*1024)     // Load in 8KB chunks
@@ -57,8 +104,6 @@
 // The firmware block (#0) is mapped to the last 4MiB block, plus its offset.
 #define FLASH_DIRSAV_PAYLOAD_W0       (0x0A000000 - NOR_BLOCK_SIZE + 0x00190000)
 #define FLASH_IGM_TRAMPOLINE_W0       IGM_NOR_TRAMPOLINE_ADDR
-
-#define ING_PALETTE_BASE    240
 
 extern bool slowsd;
 extern const uint8_t ingame_nor_scatter_payload[];
@@ -91,9 +136,13 @@ void fix_gba_header(volatile uint16_t *header) {
   romcompat_fix_gba_header(header, 192);
 }
 
-static void copy_menu_image(uint32_t base,const t_menu_layout *layout,bool compact) {
+static void copy_menu_image(uint32_t base,const t_menu_layout *layout,bool compact,unsigned savings) {
   unsigned payload_size=compact?ingame_menu_compact_full_size:ingame_menu_payload_size;
 #ifdef SUPERCHIS_IO
+  if (savings) {
+    copy_flash_menu_data(base,compact);
+    return;
+  }
   const uint8_t *body=(const uint8_t*)(compact?0x09F10000:0x09F00000);
   if (!layout) {
     memmove32((void*)(base+MENU_SCATTER_RESIDENT_SIZE),body,
@@ -108,24 +157,70 @@ static void copy_menu_image(uint32_t base,const t_menu_layout *layout,bool compa
       memcpy32((void*)r->address,body+r->offset-MENU_SCATTER_RESIDENT_SIZE,n);
   }
 #else
+  (void)savings;
   memcpy32((void*)base,&ingame_menu_payload,ingame_menu_payload_size);
 #endif
 }
 
 static uint32_t menu_language_work[MENU_LANGUAGE_RESERVE/4];
 
+#ifdef HACK_ENHANCED_2
+unsigned resident_menu_required(bool compact, unsigned cheats) {
+  return (compact ? RESIDENT_COMPACT_RESERVE : RESIDENT_FULL_RESERVE) +
+         (cheats ? font_block_size() + cheats : 0);
+}
+
+static void copy_resident_stage(uint8_t *destination, uint32_t *source, unsigned bytes, const t_menu_layout *layout) {
+  if (!layout) {
+    memmove32(destination, source, bytes);
+    return;
+  }
+  for (unsigned i = 0; i < layout->count; ++i) {
+    const t_menu_region *r = &layout->regions[i];
+    if (r->offset >= bytes) break;
+    memcpy32((void*)r->address, source + r->offset/4, MIN(r->length, bytes - r->offset));
+  }
+}
+#endif
+
 // Loads the in-game menu at the desired address and size (returns success).
 // addr must be 4 byte aligned.
 static void load_ingame_menu_layout(
   uint32_t base_addr, uint32_t total_size, bool useds,
   const char* savefn, const char* statefn,
-  bool rtc_patches, unsigned cheats, const t_menu_layout *layout
+  bool rtc_patches, unsigned cheats, const t_menu_layout *layout, const uint8_t *normap,
+  bool use_flash_body
 ) {
+#ifdef HACK_ENHANCED_2
+  const bool compact = layout ? layout->compact : total_size < resident_menu_required(false, cheats);
+  const unsigned menu_size = compact ? RESIDENT_COMPACT_RESERVE : RESIDENT_FULL_RESERVE;
+  const unsigned stage_size = compact ? RESIDENT_COMPACT_SIZE : RESIDENT_FULL_SIZE;
+  uint32_t *source = (uint32_t*)(compact ? 0x09F10000 : 0x09F00000);
+  const unsigned fontsz = cheats ? font_block_size() : 0;
+  static const uint16_t fonts[] = RESIDENT_FONT_OFFSETS;
+  uint8_t *ptr = (uint8_t*)base_addr;
+  uint8_t *font_dest = fontsz ? ptr + menu_size : (uint8_t*)(RESIDENT_FONT_ROM + fonts[lang_id]);
+  set_supercard_mode(MAPPED_SDRAM, true, false);
+  bool stage_first = fontsz && (uintptr_t)font_dest < (uintptr_t)source + stage_size &&
+                     (uintptr_t)source < (uintptr_t)font_dest + fontsz + cheats;
+  if (stage_first)
+    copy_resident_stage(ptr, source, stage_size, layout);
+  if (fontsz)
+    memmove32(font_dest, (void*)ROM_FONTBASE_U8, fontsz + cheats);
+  if (!stage_first)
+    copy_resident_stage(ptr, source, stage_size, layout);
+  if (normap) {
+    uint32_t *map = (uint32_t*)(ptr + (compact ? RESIDENT_COMPACT_MAP : RESIDENT_FULL_MAP));
+    map[0] = parse32le(normap);
+    map[1] = parse32le(normap + 4);
+  }
+#else
   const bool compact = layout ? layout->compact : total_size < ingame_menu_payload.menu_rsize + (cheats?font_block_size():font_menu_subset_size(lang_id)) + cheats;
   const t_igmenu *image = compact ? &ingame_menu_compact_payload : &ingame_menu_payload;
   const unsigned payload_size=compact?ingame_menu_compact_full_size:ingame_menu_payload_size;
-  const unsigned menu_size = image->menu_rsize;
-  const bool compact_fonts = layout || (!cheats && total_size < menu_size + font_block_size());
+  const unsigned savings = use_flash_body && !layout ? ingame_menu_body_savings(compact) : 0;
+  const unsigned menu_size = image->menu_rsize-savings;
+  const bool compact_fonts = layout || (!cheats && total_size < image->menu_rsize + font_block_size());
   const unsigned fontsz = compact_fonts ? (compact?font_menu_compact_size(lang_id):font_menu_subset_size(lang_id)) : font_block_size();
 
   set_supercard_mode(MAPPED_SDRAM, true, false);
@@ -145,26 +240,39 @@ static void load_ingame_menu_layout(
   // body source (31 MiB) and font source (14.5 MiB) are far enough apart
   // that these two compact destination spans cannot form a copy cycle.
   unsigned body_start=base_addr+MENU_SCATTER_RESIDENT_SIZE;
-  unsigned body_end=base_addr+payload_size;
+  unsigned body_end=base_addr+payload_size-savings;
   bool font_first=layout || (body_start<(uint32_t)font_ptr+font_block_size()+cheats &&
                             (uint32_t)font_ptr<body_end);
-  if(!font_first)copy_menu_image(base_addr,layout,compact);
+  if(!font_first)copy_menu_image(base_addr,layout,compact,savings);
   if (compact_fonts) {
     if(compact)font_menu_compact_copy((void*)ROM_SCRATCH_U8,lang_id);
     else font_menu_subset_copy((void*)ROM_SCRATCH_U8, lang_id);
     memmove32(font_dest,(void*)ROM_SCRATCH_U8,fontsz);
   } else memmove32(font_dest,font_ptr,fontsz+cheats);
-  if(font_first)copy_menu_image(base_addr,layout,compact);
+  if(font_first)copy_menu_image(base_addr,layout,compact,savings);
 #ifdef SUPERCHIS_IO
   memcpy32((void*)base_addr,image,MENU_SCATTER_RESIDENT_SIZE);
+  if (savings) set_flash_menu_entry(base_addr,compact,savings,normap);
   if(compact)memcpy32((void*)(base_addr+MENU_COMPACT_LANGUAGE_BLOCK_OFFSET),menu_language_work,sizeof(menu_language_work));
+#else
+  (void)normap;
+#endif
 #endif
   t_igmenu *igm=(t_igmenu*)base_addr;
+  igm->menu_rsize = menu_size;
   if(layout) {
+#ifdef HACK_ENHANCED_2
+    uint32_t *map=(uint32_t*)(base_addr+(compact ? RESIDENT_COMPACT_LAYOUT : RESIDENT_FULL_LAYOUT));
+#else
     uint32_t *map=(uint32_t*)(base_addr+MENU_SCATTER_LAYOUT_OFFSET);
+#endif
     map[0]=layout->count;map[1]=layout->total;
     memcpy32(map+2,layout->regions,sizeof(layout->regions));
+#ifdef HACK_ENHANCED_2
+    map=(uint32_t*)(base_addr+(compact ? RESIDENT_COMPACT_BORROWED : RESIDENT_FULL_BORROWED));
+#else
     map=(uint32_t*)(base_addr+MENU_SCATTER_BORROWED_OFFSET);
+#endif
     map[0]=layout->borrowed_count;
     memcpy32(map+1,layout->borrowed,sizeof(layout->borrowed));
     for(unsigned i=0;i<layout->borrowed_count;++i)
@@ -173,7 +281,12 @@ static void load_ingame_menu_layout(
 
   // Decode the start instruction, calculate branch target.
   uint16_t hotk = hotkey_list[hotkey_combo].mask;
-  set_abort_lr(hotk << 16, cheats && (*(const uint32_t*)(ptr+menu_size+fontsz) & CHEAT_ENABLED_FLAG));
+  unsigned abort_flags = (cheats && (*(const uint32_t*)(ptr+menu_size+fontsz) & CHEAT_ENABLED_FLAG)) ? 1U : 0U;
+  #ifdef SUPPORT_NORGAMES
+  if (normap && use_slow_nor)
+    abort_flags |= 2U;
+  #endif
+  set_abort_lr(hotk << 16, abort_flags);
 
   // Patch the menu header to provide necessary data.
   igm->drv_issdhc = sc_issdhc();              // SD driver data (no init happens)
@@ -185,7 +298,14 @@ static void load_ingame_menu_layout(
   igm->menu_font_base = (uint32_t)font_dest;// Base addr where the fonts live
   igm->menu_cheats_base = cheats ? base_addr + menu_size + fontsz : 0;
   igm->scratch_space_base = layout ? 0 : base_addr + menu_size + fontsz + cheats;
-  igm->scratch_space_size = layout ? 0 : total_size - (menu_size + fontsz + cheats);
+#ifdef HACK_ENHANCED_2
+  igm->scratch_space_size = layout ? 0 : total_size - menu_size - fontsz - cheats;
+#else
+  // 既有布局继续提供原来的即时存档容量。
+  unsigned scratch_reserve = image->menu_rsize + fontsz + cheats;
+  if (scratch_reserve > total_size) scratch_reserve -= savings;
+  igm->scratch_space_size = layout ? 0 : total_size - scratch_reserve;
+#endif
   igm->menu_has_rtc_support = rtc_patches;    // Using RTC patches
   igm->savefile_backups = backup_sram_default;// Backup count
   for (unsigned i = 0; i < sizeof(igm->menu_palette) / sizeof(igm->menu_palette[0]); i++)
@@ -209,7 +329,7 @@ static void load_ingame_menu_layout(
 }
 
 void load_ingame_menu(uint32_t base,unsigned size,bool ds,const char *save,const char *state,bool rtc,unsigned cheats) {
-  load_ingame_menu_layout(base,size,ds,save,state,rtc,cheats,NULL);
+  load_ingame_menu_layout(base,size,ds,save,state,rtc,cheats,NULL,NULL,true);
 }
 
 // Copy each original ROM byte once, except reviewed occupied menu destinations.
@@ -301,7 +421,18 @@ unsigned load_gba_rom(
   rtc_state_prepare_pending(use_rtc_patches ? rtc_path : NULL);
 
   // Determine how much ROM space we need for the IGM and DirSav payloads
+#ifdef HACK_ENHANCED_2
+  const unsigned romrsize = MAX(patch_rom_size(fs, ptch, use_rtc_patches),
+                               ROUND_UP2(fs, 1024) + (fs < MAX_GBA_ROM_SIZE ? 1024 : 0));
+  const unsigned ds_size = dsinfo ? DIRSAVE_REQ_SPACE : 0;
+  const unsigned full_size = resident_menu_required(false, cheats) + ds_size;
+  const unsigned req_size = !ingame_menu ? ds_size :
+                            romrsize + full_size <= MAX_GBA_ROM_SIZE || (ptch && ptch->hole_size >= full_size) ?
+                            full_size : resident_menu_required(true, cheats) + ds_size;
+  const unsigned legacy_req = req_size;
+#else
   unsigned igm_reqsz = ingame_menu_payload.menu_rsize + font_block_size() + cheats;
+  bool compact = false;
   // Round it up, reserve ~1KB after the ROM for patches.
   // 32MiB games cannot generate patches beyond the end.
   const unsigned romrsize = MAX(patch_rom_size(fs, ptch, use_rtc_patches),
@@ -310,21 +441,27 @@ unsigned load_gba_rom(
       ptch && ptch->hole_size < igm_reqsz + (dsinfo ? DIRSAVE_REQ_SPACE : 0))
     igm_reqsz = ingame_menu_payload.menu_rsize + font_menu_subset_size(lang_id);
   if (ingame_menu && romrsize + igm_reqsz + (dsinfo?DIRSAVE_REQ_SPACE:0) > MAX_GBA_ROM_SIZE &&
-      ptch && ptch->hole_size < igm_reqsz + (dsinfo?DIRSAVE_REQ_SPACE:0))
+      ptch && ptch->hole_size < igm_reqsz + (dsinfo?DIRSAVE_REQ_SPACE:0)) {
     igm_reqsz = ingame_menu_compact_payload.menu_rsize + (cheats?font_block_size():font_menu_compact_size(lang_id)) + cheats;
+    compact = true;
+  }
+  const unsigned legacy_req = (ingame_menu ? igm_reqsz : 0) + (dsinfo ? DIRSAVE_REQ_SPACE : 0);
   // Required size for these payloads. We should always have enough, since menu checks it.
-  const unsigned req_size = (ingame_menu ? igm_reqsz : 0) + (dsinfo ? DIRSAVE_REQ_SPACE : 0);
+  const unsigned req_size = (ingame_menu ? igm_reqsz-ingame_menu_body_savings(compact) : 0) + (dsinfo ? DIRSAVE_REQ_SPACE : 0);
+#endif
 
   const t_menu_layout *layout=NULL;
   uint32_t igm_addr, igm_space, ds_addr;
   const t_menu_layout *reviewed=ptch?menu_layout_get(ptch->menu_layout):NULL;
-  if(ingame_menu && !dsinfo && reviewed && reviewed->compact && menu_layout_available(ptch,cheats)) {
+  if(ingame_menu && !dsinfo && reviewed && menu_layout_available(ptch,cheats) &&
+     (reviewed->compact || (romrsize+legacy_req>MAX_GBA_ROM_SIZE && ptch->hole_size<legacy_req))) {
     layout=reviewed;
     ds_addr=layout->anchor;
     igm_addr=ds_addr;
-    igm_space=layout->total+MENU_COMPACT_FONT_RESERVE;
+    igm_space=layout->total+(layout->compact?MENU_COMPACT_FONT_RESERVE:MENU_LAYOUT_FONT_RESERVE);
   }
-  else if (romrsize + req_size <= MAX_GBA_ROM_SIZE) {
+  else if (romrsize + legacy_req <= MAX_GBA_ROM_SIZE ||
+           ((!ptch || ptch->hole_size < legacy_req) && romrsize + req_size <= MAX_GBA_ROM_SIZE)) {
     // Allocate the DirSav payload first
     ds_addr = romrsize;
     // Now the IGM
@@ -359,7 +496,7 @@ unsigned load_gba_rom(
   if (ingame_menu) {
     char sfn[MAX_FN_LEN];
     savestate_filename_calc(fn, sfn);
-    load_ingame_menu_layout(igm_addr, igm_space, dsinfo, savefn, sfn, use_rtc_patches, cheats,layout);
+    load_ingame_menu_layout(igm_addr, igm_space, dsinfo, savefn, sfn, use_rtc_patches, cheats,layout,NULL,true);
     if (use_rtc_patches) {
       set_supercard_mode(MAPPED_SDRAM, true, false);
       memcpy32(((t_igmenu*)igm_addr)->rtcfile_path, rtc_path, sizeof(rtc_path));
@@ -713,23 +850,29 @@ unsigned launch_gba_nor(
   if (ingame_menu) {
     char sfn[MAX_FN_LEN];
     savestate_filename_calc(romfn, sfn);
-    load_ingame_menu(igm_addr, igm_space, dsinfo, savefn, sfn, use_rtc_patches, cheats);
+    load_ingame_menu_layout(igm_addr, igm_space, dsinfo, savefn, sfn, use_rtc_patches, cheats,NULL,normap,
+                            !nor_layout && !nor_overlay && !native_anchor);
+#ifdef HACK_ENHANCED_2
+    const unsigned nor_exit_offset = RESIDENT_FULL_NOR_EXIT;
+#else
+    const unsigned nor_exit_offset = MENU_NOR_EXIT_BRIDGE_OFFSET;
+#endif
     if(nor_overlay) {
       set_supercard_mode(MAPPED_SDRAM,true,false);
       menu_overlay_install_nor(nor_overlay);
-      *(uint32_t*)(igm_addr+MENU_NOR_EXIT_BRIDGE_OFFSET)=nor_overlay->nor_exit;
+      *(uint32_t*)(igm_addr+nor_exit_offset)=nor_overlay->nor_exit;
       set_supercard_mode(MAPPED_SDRAM,true,true);
     }
     if(nor_layout) {
       set_supercard_mode(MAPPED_SDRAM,true,false);
       memcpy32((void*)(GBA_ROM_BASE+nor_layout->anchor),ingame_nor_scatter_payload,ingame_nor_scatter_payload_size);
-      *(uint32_t*)(igm_addr+MENU_NOR_EXIT_BRIDGE_OFFSET)=GBA_ROM_BASE+nor_layout->anchor+MENU_NOR_EXIT_OFFSET;
+      *(uint32_t*)(igm_addr+nor_exit_offset)=GBA_ROM_BASE+nor_layout->anchor+MENU_NOR_EXIT_OFFSET;
       set_supercard_mode(MAPPED_SDRAM,true,true);
     }
     if(native_anchor) {
       set_supercard_mode(MAPPED_SDRAM,true,false);
       install_nor_bridge((uint8_t*)GBA_ROM_BASE,MAX_GBA_ROM_SIZE,0,native_anchor,native_menu);
-      *(uint32_t*)(igm_addr+MENU_NOR_EXIT_BRIDGE_OFFSET)=GBA_ROM_BASE+native_anchor+MENU_NOR_EXIT_OFFSET;
+      *(uint32_t*)(igm_addr+nor_exit_offset)=GBA_ROM_BASE+native_anchor+MENU_NOR_EXIT_OFFSET;
       set_supercard_mode(MAPPED_SDRAM,true,true);
     }
     if (use_rtc_patches) {

@@ -45,6 +45,7 @@ trampoline_nocheats_handler:
   msr CPSR_cxs, r2             // Restore move, preserve "f" flags tho!
   ldrne pc, [r0, #-12]         // Key combo mismatch, resume executing the user's IRQ handler
 
+trampoline_nocheats_enter:
   ldr r1, [r0, #REG_WAITCNT]   // Preserve WAITCNT, we need to go slow in SDRAM.
   push {r1}                    // Store the current WAITCNT in the IRQ handler slot (temporarily).
   str r0, [r0, #REG_WAITCNT]   // Clear WAITCNT for slow mem access
@@ -65,7 +66,7 @@ trampoline_cheats_handler:
   ldreq pc, [r0, #-12]         // No V-blank IRQ, resume executing the user's IRQ handler
 
   // On V-Blank we need to process cheats, so we must switch mode.
-
+trampoline_cheats_enter:
   ldr r1, [r0, #REG_WAITCNT]   // Preserve WAITCNT, we need to go slow in SDRAM.
   push {r1}                    // Push the WAITCNT to the stack temporarily
   str r0, [r0, #REG_WAITCNT]   // Clear WAITCNT for slow mem access
@@ -104,19 +105,56 @@ tramp_cheats:
   .word 0x00000005
   .word IGM_ENTRYPOINT_CHEATS_OFF
 
-// The original hotkey in ABORT[LR] is unchanged. ABORT[SP] only supplies the
-// initial enabled state; old flashed trampolines ignore it and still work.
+// The original hotkey in ABORT[LR] is unchanged. ABORT[SP] bits [1:0] supply
+// bit 0 = cheats enabled, bit 1 = slow NOR N=2,S=2 waitstate clamp; old flashed trampolines still work.
 .balign 4
+.global trampoline_slownor_nocheats_handler
+trampoline_slownor_nocheats_handler:
+  ldrb  r1, [r0, #REG_IF]
+  tst   r1, $0x1
+  ldreq pc, [r0, #-12]
+
+  add   r2, r0, $0x200
+  ldrh  r1, [r2, #4]
+  bic   r3, r1, $0x0090
+  bic   r3, r3, $0x0400
+  tst   r3, $0x0008
+  biceq r3, r3, $0x0004
+  orreq r3, r3, $0x0008
+  cmp   r3, r1
+  strneh r3, [r2, #4]
+
+  ldr   r3, [r0, #REG_P1]
+  mrs   r2, CPSR
+  msr   CPSR_c, $0x97
+  cmp   lr, r3, lsl #16
+  msr   CPSR_cxs, r2
+  ldrne pc, [r0, #-12]
+  b     trampoline_nocheats_enter
+  nop
+  nop
+  nop
+  nop
+  nop
+
+.global trampoline_slownor_cheats_handler
+trampoline_slownor_cheats_handler:
+  ldrb  r1, [r0, #REG_IF]
+  tst   r1, $0x1
+  ldreq pc, [r0, #-12]
+  b     trampoline_cheats_enter
+  nop
+  nop
+  nop
+  nop
+
 trampoline_startup:
   mrs r2, CPSR
   msr CPSR_c, $0x97
-  mov r3, sp
+  and r3, sp, $3
   msr CPSR_cxs, r2
-  cmp r3, #0
-  moveq r3, #0
-  movne r3, #4
   adr r1, trampoline_startup_targets
-  ldr r0, [r1, r3]
+  ldr r0, [r1, r3, lsl #2]
   add r0, r1, r0
   mov r1, $0x04000000
   str r0, [r1, #-4]
@@ -126,5 +164,7 @@ trampoline_startup:
 trampoline_startup_targets:
   .word trampoline_nocheats_handler - trampoline_startup_targets
   .word trampoline_cheats_handler - trampoline_startup_targets
+  .word trampoline_slownor_nocheats_handler - trampoline_startup_targets
+  .word trampoline_slownor_cheats_handler - trampoline_startup_targets
 
 

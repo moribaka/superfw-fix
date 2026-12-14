@@ -27,7 +27,7 @@
 #ifdef COMPACT_INGAME_MENU
 #include "menu_messages_compact.h"
 #else
-#include "menu_messages.h"
+#include "autogen/menu_messages.h"
 #define menu_message(id) msgs[ingame_menu_lang][id]
 #endif
 #ifndef COMPACT_INGAME_MENU
@@ -46,6 +46,19 @@
 
 #define MIN(a,b) ((a) < (b) ? (a) : (b))
 #define MAX(a,b) ((a) > (b) ? (a) : (b))
+#ifdef RESIDENT_IGM
+#define MENU_RAM_CODE __attribute__((section(".iwram.text"),noinline))
+#define MENU_MEM_INLINE static inline __attribute__((always_inline))
+#define MENU_CLOCK_INLINE inline __attribute__((always_inline))
+extern unsigned xip_mode;
+void xip_set_mode(unsigned mode);
+void snapshot_store_system_bank(t_snapshot_system_bank *bank);
+void snapshot_load_system_bank(const t_snapshot_system_bank *bank);
+#else
+#define MENU_RAM_CODE
+#define MENU_MEM_INLINE
+#define MENU_CLOCK_INLINE
+#endif
 
 #define SAVESTATE_VERSION       0x00010000
 #define SAVESTATE_VERSION_CHIS  0x00010001
@@ -131,7 +144,7 @@ static int num_mem_savestates, num_dsk_savestates;
 static uint8_t memslot_valid[MAX_MEM_SLOTS] = {0};
 static uint8_t diskslot_valid[MAX_DISK_SLOTS] = {0};
 
-void memory_set16(uint16_t *addr, uint16_t value, unsigned count) {
+MENU_MEM_INLINE void memory_set16(uint16_t *addr, uint16_t value, unsigned count) {
   while (count--)
     *addr++ = value;
 }
@@ -141,7 +154,7 @@ void memory_copy16(uint16_t *addr, const uint16_t *src, unsigned count) {
     *addr++ = *src++;
 }
 
-void memory_copy32(uint32_t *addr, const uint32_t *src, unsigned count) {
+MENU_MEM_INLINE void memory_copy32(uint32_t *addr, const uint32_t *src, unsigned count) {
   while (count--)
     *addr++ = *src++;
 }
@@ -152,21 +165,63 @@ extern void scatter_write(const void *,void *,unsigned);
 static const void *spill_buffer(unsigned offset) { return (const uint8_t*)spill_addr+offset; }
 
 // 主线快照使用速度编号；旧 Chis 快照使用运行时打包值。
-static void snapshot_store_clock(t_savestate_regs *regs) {
+static MENU_CLOCK_INLINE void snapshot_store_clock(t_savestate_regs *regs) {
   if (has_rtc_support)
     regs->und_regs[0] = rtc_speed_unpack(regs->und_regs[0]);
 }
 
+#ifdef RESIDENT_IGM
+static inline __attribute__((always_inline)) void snapshot_restore_clock(uint32_t *und_regs, uint32_t version) {
+#else
 static void snapshot_restore_context(t_spilled_region *spill, uint32_t version) {
+#endif
   if (has_rtc_support) {
     if (version == SAVESTATE_VERSION)
+#ifdef RESIDENT_IGM
+      {
+        static const uint16_t steps[RTC_SPEED_CNT] __attribute__((section(".iwram.rodata"))) = {0, 1, 8, 64, 768, 6144};
+        unsigned speed = und_regs[0] < RTC_SPEED_CNT ? und_regs[0] : 0;
+        und_regs[0] = (speed << 16) | steps[speed];
+      }
+    und_regs[2] = RTC_RUNTIME_SIGNATURE;
+#else
       spill->und_regs[0] = rtc_speed_pack(spill->und_regs[0]);
     spill->und_regs[2] = RTC_RUNTIME_SIGNATURE;
+#endif
   }
+#ifndef RESIDENT_IGM
   // 返回适配使用本次读入的上下文，不沿用打开菜单时的标志。
   native_irq_cpsr = spill->cpsr;
+#endif
 }
 
+#ifdef RESIDENT_IGM
+typedef struct {
+
+  uint16_t tm_cnt[4];          // REG_TMxCNT
+  uint16_t dma_cnt[4];         // REG_DMAxCNT
+  uint16_t dispcnt;
+  uint16_t dispstat;
+  uint16_t bg_cnt[4];          // REG_BGxCNT
+  uint16_t bldcnt;
+  uint16_t bldalpha;
+  uint32_t soundcnt;
+
+  uint32_t cpu_regs[16];
+
+  uint32_t cpsr;
+
+  uint32_t irq_regs[3];        // SP, LR and SPSR for IRQs mode
+  uint32_t fiq_regs[3];        // SP, LR and SPSR for FIQ mode
+  uint32_t sup_regs[3];        // SP, LR and SPSR for Supervisor mode
+  uint32_t abt_regs[3];        // SP, LR and SPSR for abort mode
+  uint32_t und_regs[3];        // SP, LR and SPSR for undefined mode
+
+} t_spilled_prefix;
+_Static_assert(sizeof(t_spilled_prefix) == offsetof(t_spilled_region, palette),
+               "spill prefix");
+void xip_rom_copy(void *, const void *, unsigned);
+#endif
 // Save state management.
 
 // Savestates take 388 KiB:
@@ -181,7 +236,11 @@ static inline void* get_memslot_addr(unsigned slotnum) {
 
 // The save state is a bit all over the place, since entering the menu only
 // swaps some partial state (to save space and be faster).
-__attribute__((noinline,used,externally_visible)) void take_mem_snapshot(void *buffer) {
+MENU_RAM_CODE __attribute__((noinline,used,externally_visible)) void take_mem_snapshot(void *buffer) {
+#ifdef RESIDENT_IGM
+  unsigned saved_mode = xip_mode;
+  xip_set_mode(5);
+#endif
   // Memory layout in ingame.h
 
   const t_spilled_region *spill_ptr = (t_spilled_region*)spill_header_addr;
@@ -238,10 +297,16 @@ __attribute__((noinline,used,externally_visible)) void take_mem_snapshot(void *b
   // Complete the state by clearing empty regions and completing the header
   memory_set16(save_ptr->header.pad, 0, sizeof(save_ptr->header.pad) / 2);
   memory_set16(save_ptr->regs.pad, 0, sizeof(save_ptr->regs.pad) / 2);
+#ifdef RESIDENT_IGM
+  snapshot_store_system_bank(&save_ptr->regs.system_bank);
+#endif
   save_ptr->header.signature[0] = SIGNATURE_A;
   save_ptr->header.signature[1] = SIGNATURE_B;
   save_ptr->header.signature[2] = SIGNATURE_C;
   save_ptr->header.version = SAVESTATE_VERSION;
+#ifdef RESIDENT_IGM
+  xip_set_mode(saved_mode);
+#endif
 }
 
 bool write_rom_buffer(FIL *fd, const void *buffer, unsigned size, void *tmpbuf) {
@@ -252,9 +317,13 @@ bool write_rom_buffer(FIL *fd, const void *buffer, unsigned size, void *tmpbuf) 
 
   const uint8_t* ptr = (uint8_t*)buffer;
   for (unsigned off = 0; off < size; off += 1024) {
+#ifdef RESIDENT_IGM
+    xip_rom_copy(tmpbuf, &ptr[off], 1024);
+#else
     set_supercard_mode(MAPPED_SDRAM, true, false);   // Ensure we can read spill area.
     memory_copy32((uint32_t*)tmpbuf, (uint32_t*)&ptr[off], 1024 / 4);
     set_supercard_mode(MAPPED_SDRAM, true, true);   // So we can write to the SD card
+#endif
 
     UINT wrbytes;
     if (FR_OK != f_write(fd, tmpbuf, 1024, &wrbytes) || wrbytes != 1024)
@@ -266,21 +335,33 @@ bool write_rom_buffer(FIL *fd, const void *buffer, unsigned size, void *tmpbuf) 
 
 static bool write_scatter_buffer(FIL *fd,const void *pointer,unsigned size,void *temp) {
   for(unsigned off=0;off<size;off+=1024) {
+#ifndef RESIDENT_IGM
     set_supercard_mode(MAPPED_SDRAM,true,false);
+#endif
     scatter_read(temp,(const uint8_t*)pointer+off,1024);
+#ifndef RESIDENT_IGM
     set_supercard_mode(MAPPED_SDRAM,true,true);
+#endif
     UINT count;if(f_write(fd,temp,1024,&count)!=FR_OK||count!=1024)return false;
   }
   return true;
 }
 static bool read_scatter_buffer(FIL *fd,void *pointer,unsigned size,void *temp) {
   for(unsigned off=0;off<size;off+=1024) {
+#ifndef RESIDENT_IGM
     set_supercard_mode(MAPPED_SDRAM,true,true);
+#endif
     UINT count;if(f_read(fd,temp,1024,&count)!=FR_OK||count!=1024)return false;
+#ifndef RESIDENT_IGM
     set_supercard_mode(MAPPED_SDRAM,true,false);
+#endif
     scatter_write(temp,(uint8_t*)pointer+off,1024);
   }
+#ifdef RESIDENT_IGM
+  return true;
+#else
   set_supercard_mode(MAPPED_SDRAM,true,true);return true;
+#endif
 }
 
 // Same as above but we write directly to disk.
@@ -306,8 +387,22 @@ bool writefd_mem_snapshot(FIL *fd) {
   if (FR_OK != f_write(fd, &tmp.header, sizeof(tmp.header), &wrbytes) || wrbytes != sizeof(tmp.header))
     return false;
 
+#ifdef RESIDENT_IGM
+  t_spilled_prefix prefix;
+  xip_rom_copy(&prefix, spill_ptr, sizeof(prefix));
+#else
   set_supercard_mode(MAPPED_SDRAM, true, false);   // Ensure we can read spill area.
+#endif
   memset(&tmp.regs, 0, sizeof(tmp.regs));
+#ifdef RESIDENT_IGM
+  tmp.regs.cpsr = prefix.cpsr;
+  memory_copy32(tmp.regs.cpu_regs, prefix.cpu_regs, sizeof(tmp.regs.cpu_regs) / 4);
+  memory_copy32(tmp.regs.irq_regs, prefix.irq_regs, sizeof(tmp.regs.irq_regs) / 4);
+  memory_copy32(tmp.regs.fiq_regs, prefix.fiq_regs, sizeof(tmp.regs.fiq_regs) / 4);
+  memory_copy32(tmp.regs.sup_regs, prefix.sup_regs, sizeof(tmp.regs.sup_regs) / 4);
+  memory_copy32(tmp.regs.abt_regs, prefix.abt_regs, sizeof(tmp.regs.abt_regs) / 4);
+  memory_copy32(tmp.regs.und_regs, prefix.und_regs, sizeof(tmp.regs.und_regs) / 4);
+#else
   tmp.regs.cpsr = spill_ptr->cpsr;
   memory_copy32(tmp.regs.cpu_regs, spill_ptr->cpu_regs, sizeof(tmp.regs.cpu_regs) / 4);
   memory_copy32(tmp.regs.irq_regs, spill_ptr->irq_regs, sizeof(tmp.regs.irq_regs) / 4);
@@ -315,26 +410,48 @@ bool writefd_mem_snapshot(FIL *fd) {
   memory_copy32(tmp.regs.sup_regs, spill_ptr->sup_regs, sizeof(tmp.regs.sup_regs) / 4);
   memory_copy32(tmp.regs.abt_regs, spill_ptr->abt_regs, sizeof(tmp.regs.abt_regs) / 4);
   memory_copy32(tmp.regs.und_regs, spill_ptr->und_regs, sizeof(tmp.regs.und_regs) / 4);
+#endif
   snapshot_store_clock(&tmp.regs);
+#ifdef RESIDENT_IGM
+  snapshot_store_system_bank(&tmp.regs.system_bank);
+#endif
+#ifndef RESIDENT_IGM
   set_supercard_mode(MAPPED_SDRAM, true, true);   // So we can write to the SD card
+#endif
   if (FR_OK != f_write(fd, &tmp.regs, sizeof(tmp.regs), &wrbytes) || wrbytes != sizeof(tmp.regs))
     return false;
 
   // Write the I/O RAM but patch in the spilled registers too.
   const uint32_t *IORAM_BUF = (uint32_t*)0x04000000;
   memory_copy32((uint32_t*)&tmp.iomap, IORAM_BUF, 1024 / 4);
+#ifdef RESIDENT_IGM
+  tmp.iomap.dispcnt  = prefix.dispcnt;
+  tmp.iomap.dispstat = prefix.dispstat;
+  tmp.iomap.bldcnt   = prefix.bldcnt;
+  tmp.iomap.bldalpha = prefix.bldalpha;
+  tmp.iomap.soundcnt = prefix.soundcnt;
+#else
   set_supercard_mode(MAPPED_SDRAM, true, false);   // Ensure we can read spill area.
   tmp.iomap.dispcnt  = spill_ptr->dispcnt;
   tmp.iomap.dispstat = spill_ptr->dispstat;
   tmp.iomap.bldcnt   = spill_ptr->bldcnt;
   tmp.iomap.bldalpha = spill_ptr->bldalpha;
   tmp.iomap.soundcnt = spill_ptr->soundcnt;
+#endif
   for (unsigned i = 0; i < 4; i++) {
+#ifdef RESIDENT_IGM
+    tmp.iomap.tms[i].tm_cntl = prefix.tm_cnt[i];
+    tmp.iomap.dma[i].ctrl    = prefix.dma_cnt[i];
+    tmp.iomap.bg_cnt[i]      = prefix.bg_cnt[i];
+#else
     tmp.iomap.tms[i].tm_cntl = spill_ptr->tm_cnt[i];
     tmp.iomap.dma[i].ctrl    = spill_ptr->dma_cnt[i];
     tmp.iomap.bg_cnt[i]      = spill_ptr->bg_cnt[i];
+#endif
   }
+#ifndef RESIDENT_IGM
   set_supercard_mode(MAPPED_SDRAM, true, true);   // So we can write to the SD card
+#endif
   if (FR_OK != f_write(fd, &tmp.iomap, sizeof(tmp.iomap), &wrbytes) || wrbytes != sizeof(tmp.iomap))
     return false;
 
@@ -380,19 +497,31 @@ bool writefd_mem_snapshot_clone(FIL *fd, const void *buffer, unsigned size) {
 }
 
 
-__attribute__((noinline,used,externally_visible)) bool load_mem_snapshot(const void *buffer) {
+MENU_RAM_CODE __attribute__((noinline,used,externally_visible)) bool load_mem_snapshot(const void *buffer) {
+#ifdef RESIDENT_IGM
+  unsigned saved_mode = xip_mode;
+  xip_set_mode(5);
+#endif
 
   t_spilled_region *spill_ptr = (t_spilled_region*)spill_header_addr;
   const t_savestate_snapshot *save_ptr = (t_savestate_snapshot*)buffer;
 
   if (save_ptr->header.signature[0] != SIGNATURE_A ||
       save_ptr->header.signature[1] != SIGNATURE_B ||
-      save_ptr->header.signature[2] != SIGNATURE_C)
+      save_ptr->header.signature[2] != SIGNATURE_C) {
+#ifdef RESIDENT_IGM
+    xip_set_mode(saved_mode);
+#endif
     return false;
+  }
 
   if (save_ptr->header.version != SAVESTATE_VERSION &&
-      save_ptr->header.version != SAVESTATE_VERSION_CHIS)
+      save_ptr->header.version != SAVESTATE_VERSION_CHIS) {
+#ifdef RESIDENT_IGM
+    xip_set_mode(saved_mode);
+#endif
     return false;
+  }
 
   // Copy the (partially) spilled buffers first.
   scatter_write(save_ptr->iwram,(void*)spill_buffer(offsetof(t_spilled_region,low_iwram)),sizeof(spill_ptr->low_iwram));
@@ -458,7 +587,14 @@ __attribute__((noinline,used,externally_visible)) bool load_mem_snapshot(const v
   memory_copy32(spill_ptr->sup_regs, save_ptr->regs.sup_regs, sizeof(save_ptr->regs.sup_regs) / 4);
   memory_copy32(spill_ptr->abt_regs, save_ptr->regs.abt_regs, sizeof(save_ptr->regs.abt_regs) / 4);
   memory_copy32(spill_ptr->und_regs, save_ptr->regs.und_regs, sizeof(save_ptr->regs.und_regs) / 4);
+#ifdef RESIDENT_IGM
+  snapshot_restore_clock(spill_ptr->und_regs, save_ptr->header.version);
+  snapshot_load_system_bank(&save_ptr->regs.system_bank);
+  native_irq_cpsr = spill_ptr->cpsr;
+  xip_set_mode(saved_mode);
+#else
   snapshot_restore_context(spill_ptr, save_ptr->header.version);
+#endif
 
   return true;
 }
@@ -468,17 +604,25 @@ bool read_rom_buffer(FIL *fd, void *buffer, unsigned size, void *tmpbuf) {
   // Similar to write_rom_buffer, but just in the other direction.
   uint8_t* ptr = (uint8_t*)buffer;
   for (unsigned off = 0; off < size; off += 1024) {
+#ifndef RESIDENT_IGM
     set_supercard_mode(MAPPED_SDRAM, true, true);   // So we can read from the SD card
+#endif
 
     UINT rdbytes;
     if (FR_OK != f_read(fd, tmpbuf, 1024, &rdbytes) || rdbytes != 1024)
       return false;
 
+#ifdef RESIDENT_IGM
+    xip_rom_copy(&ptr[off], tmpbuf, 1024);
+#else
     set_supercard_mode(MAPPED_SDRAM, true, false);   // Ensure we can write spill area.
     memory_copy32((uint32_t*)&ptr[off], (uint32_t*)tmpbuf, 1024 / 4);
+#endif
   }
 
+#ifndef RESIDENT_IGM
   set_supercard_mode(MAPPED_SDRAM, true, true);   // So we can read from the SD card
+#endif
   return true;
 }
 
@@ -514,6 +658,21 @@ bool readfd_mem_snapshot(FIL *fd) {
   if (FR_OK != f_read(fd, &tmp.regs, sizeof(tmp.regs), &rdbytes) || rdbytes != sizeof(tmp.regs))
     return false;
 
+#ifdef RESIDENT_IGM
+  t_spilled_prefix prefix;
+  prefix.cpsr = tmp.regs.cpsr;
+  const t_snapshot_system_bank system_bank = tmp.regs.system_bank;
+  memory_copy32(prefix.cpu_regs, tmp.regs.cpu_regs, sizeof(tmp.regs.cpu_regs) / 4);
+  memory_copy32(prefix.irq_regs, tmp.regs.irq_regs, sizeof(tmp.regs.irq_regs) / 4);
+  memory_copy32(prefix.fiq_regs, tmp.regs.fiq_regs, sizeof(tmp.regs.fiq_regs) / 4);
+  memory_copy32(prefix.sup_regs, tmp.regs.sup_regs, sizeof(tmp.regs.sup_regs) / 4);
+  memory_copy32(prefix.abt_regs, tmp.regs.abt_regs, sizeof(tmp.regs.abt_regs) / 4);
+  memory_copy32(prefix.und_regs, tmp.regs.und_regs, sizeof(tmp.regs.und_regs) / 4);
+  snapshot_restore_clock(prefix.und_regs, version);
+  const unsigned regs_offset = offsetof(t_spilled_prefix, cpu_regs);
+  xip_rom_copy((uint8_t*)spill_ptr + regs_offset, prefix.cpu_regs, sizeof(prefix) - regs_offset);
+  native_irq_cpsr = prefix.cpsr;
+#else
   set_supercard_mode(MAPPED_SDRAM, true, false);   // Ensure we can write spill area.
   spill_ptr->cpsr = tmp.regs.cpsr;
   memory_copy32(spill_ptr->cpu_regs, tmp.regs.cpu_regs, sizeof(tmp.regs.cpu_regs) / 4);
@@ -524,21 +683,40 @@ bool readfd_mem_snapshot(FIL *fd) {
   memory_copy32(spill_ptr->und_regs, tmp.regs.und_regs, sizeof(tmp.regs.und_regs) / 4);
   snapshot_restore_context(spill_ptr, version);
   set_supercard_mode(MAPPED_SDRAM, true, true);   // So we can read from the SD card
+#endif
 
   if (FR_OK != f_read(fd, &tmp.iomap, sizeof(tmp.iomap), &rdbytes) || rdbytes != sizeof(tmp.iomap))
     return false;
 
+#ifdef RESIDENT_IGM
+  prefix.dispcnt  = tmp.iomap.dispcnt;
+  prefix.dispstat = tmp.iomap.dispstat;
+  prefix.bldcnt   = tmp.iomap.bldcnt;
+  prefix.bldalpha = tmp.iomap.bldalpha;
+  prefix.soundcnt = tmp.iomap.soundcnt;
+#else
   set_supercard_mode(MAPPED_SDRAM, true, false);   // Ensure we can write spill area.
   spill_ptr->dispcnt  = tmp.iomap.dispcnt;
   spill_ptr->dispstat = tmp.iomap.dispstat;
   spill_ptr->bldcnt   = tmp.iomap.bldcnt;
   spill_ptr->bldalpha = tmp.iomap.bldalpha;
   spill_ptr->soundcnt = tmp.iomap.soundcnt;
+#endif
   for (unsigned i = 0; i < 4; i++) {
+#ifdef RESIDENT_IGM
+    prefix.tm_cnt[i]  = tmp.iomap.tms[i].tm_cntl;
+    prefix.dma_cnt[i] = tmp.iomap.dma[i].ctrl;
+    prefix.bg_cnt[i]  = tmp.iomap.bg_cnt[i];
+#else
     spill_ptr->tm_cnt[i]  = tmp.iomap.tms[i].tm_cntl;
     spill_ptr->dma_cnt[i] = tmp.iomap.dma[i].ctrl;
     spill_ptr->bg_cnt[i]  = tmp.iomap.bg_cnt[i];
+#endif
   }
+#ifdef RESIDENT_IGM
+
+  xip_rom_copy(spill_ptr, &prefix, regs_offset);
+#endif
 
   t_iomap *curr_ro_io = (t_iomap*)0x04000000;
   curr_ro_io->winin  = tmp.iomap.winin;            // LCD registers (the rest are write only!)
@@ -589,6 +767,9 @@ bool readfd_mem_snapshot(FIL *fd) {
   if (FR_OK != f_read(fd, &EWRAM_BUF[sizeof(spill_ptr->low_ewram)], highsize3, &rdbytes) || rdbytes != highsize3)
     return false;
 
+#ifdef RESIDENT_IGM
+  snapshot_load_system_bank(&system_bank);
+#endif
   return true;
 }
 
@@ -807,8 +988,24 @@ void draw_rtc_menu(uint8_t *fb, unsigned framen) {
 #endif
 }
 
+static inline __attribute__((always_inline)) unsigned cheat_count(void) {
+#ifdef RESIDENT_IGM
+  uint32_t value;
+  xip_rom_copy(&value, (void*)cheat_base_addr, sizeof(value));
+  return value & CHEAT_COUNT_MASK;
+#else
+  return *(uint32_t*)cheat_base_addr & CHEAT_COUNT_MASK;
+#endif
+}
+
+#ifdef RESIDENT_IGM
+static void resident_cheat_header(t_cheathdr *entry, unsigned offset) {
+  xip_rom_copy(entry, (const void*)(cheat_base_addr + offset), sizeof(*entry));
+}
+#endif
+
 void draw_cheats_menu(uint8_t *fb, unsigned framen) {
-  unsigned num_cheats = *(uint32_t*)cheat_base_addr & CHEAT_COUNT_MASK;
+  unsigned num_cheats = cheat_count();
 #ifdef COMPACT_INGAME_MENU
   const unsigned visible=4,line=16,top=28;
   unsigned soff=num_cheats<=4||copt<2?0:copt>=num_cheats-2?num_cheats-4:copt-1;
@@ -821,15 +1018,28 @@ void draw_cheats_menu(uint8_t *fb, unsigned framen) {
 
   unsigned off = 4, numdisp = 0;
   for (unsigned i = 0; i < num_cheats && numdisp < visible; i++) {
+#ifdef RESIDENT_IGM
+    t_cheathdr header;
+    resident_cheat_header(&header, off);
+    t_cheathdr *e = &header;
+    unsigned text_offset = off + sizeof(header);
+#else
     t_cheathdr *e = (t_cheathdr*)(((uint8_t*)cheat_base_addr) + off);
+#endif
     off += sizeof(t_cheathdr) + e->slen + e->codelen;
 
     if (i >= soff) {
+#ifdef RESIDENT_IGM
+      char title[CHEAT_TITLE_BYTES] __attribute__((aligned(4)));
+      xip_rom_copy(title, (const void*)(cheat_base_addr + text_offset), e->slen);
+#else
+      const char *title = (const char*)e->data;
+#endif
       draw_text(e->enabled ? "☑" : "☐", fb, 9, top + line * numdisp, HI_COLOR);
       if (copt == i)
-        draw_text_ovf_rotate((char*)e->data, fb, 24, top + line *numdisp, 210, HI_COLOR);
+        draw_text_ovf_rotate(title, fb, 24, top + line *numdisp, 210, HI_COLOR);
       else
-        draw_text_ovf((char*)e->data, fb, 24, top + line *numdisp, 210, HI_COLOR);
+        draw_text_ovf(title, fb, 24, top + line *numdisp, 210, HI_COLOR);
       numdisp++;
     }
   }
@@ -844,18 +1054,29 @@ void draw_cheats_menu(uint8_t *fb, unsigned framen) {
 // Walks over the active cheats, produces a cheat table and updates
 // the IRQ hook accordingly.
 bool update_cheat_table() {
-  unsigned num_cheats = *(uint32_t*)cheat_base_addr & CHEAT_COUNT_MASK;
+  unsigned num_cheats = cheat_count();
   unsigned off = 4, numenabled = 0;
 
   for (unsigned i = 0; i < num_cheats; i++) {
+#ifdef RESIDENT_IGM
+    t_cheathdr header;
+    resident_cheat_header(&header, off);
+    t_cheathdr *e = &header;
+#else
     t_cheathdr *e = (t_cheathdr*)(((uint8_t*)cheat_base_addr) + off);
+#endif
     off += sizeof(t_cheathdr) + e->slen + e->codelen;
     if (e->enabled) {
       numenabled++;
     }
   }
 
-  *(uint32_t*)cheat_base_addr = num_cheats | (numenabled ? CHEAT_ENABLED_FLAG : 0);
+  uint32_t word = num_cheats | (numenabled ? CHEAT_ENABLED_FLAG : 0);
+#ifdef RESIDENT_IGM
+  xip_rom_copy((void*)cheat_base_addr, &word, sizeof(word));
+#else
+  *(uint32_t*)cheat_base_addr = word;
+#endif
   return numenabled > 0;
 }
 
@@ -891,7 +1112,7 @@ void draw_states_menu(uint8_t *fb, unsigned framen) {
   }
   selbarpos=52+16*copt;
 #else
-  char tmp[32];
+  char tmp[64];
   int max_state = makepers >= 0 ? 0 : num_mem_savestates;
 
   for (int o = -2; o <= 2; o++) {
@@ -965,9 +1186,13 @@ bool action_resume_game() {
 
 bool action_reset_game() {
   checkpoint_rtc();
+#ifndef RESIDENT_IGM
   set_supercard_mode(MAPPED_SDRAM,true,false);
+#endif
   scatter_restore_borrowed();
+#ifndef RESIDENT_IGM
   set_supercard_mode(MAPPED_SDRAM,true,true);
+#endif
   reset_game();
   return false;
 }
@@ -979,9 +1204,10 @@ bool action_reset_fw() {
 bool action_reset_fw_nosave() {
   checkpoint_rtc();
   // Skip saving on reboot!
-  program_sram_dump(NULL, 0);
-  // Go ahead and reboot to flash.
-  reset_fw();
+  if (program_sram_dump(NULL, 0))
+    reset_fw();    // Go ahead and reboot to flash.
+
+  popup.msg = menu_message(IMENU_MSG_SAVEC);
   return false;
 }
 
@@ -1087,6 +1313,17 @@ bool action_save_reset() {
 }
 
 bool cheat_active_action() {
+#ifdef RESIDENT_IGM
+  t_cheathdr header;
+  unsigned off = 4;
+  for (unsigned i = 0; i < copt; ++i) {
+    resident_cheat_header(&header, off);
+    off += sizeof(header) + header.slen + header.codelen;
+  }
+  resident_cheat_header(&header, off);
+  header.enabled ^= 1;
+  xip_rom_copy((void*)(cheat_base_addr + off + offsetof(t_cheathdr, enabled)), &header.enabled, sizeof(header.enabled));
+#else
   // We access the ROM-mapped data, need full access to the ROM.
   set_supercard_mode(MAPPED_SDRAM, true, false);
 
@@ -1098,6 +1335,7 @@ bool cheat_active_action() {
 
   t_cheathdr *e = (t_cheathdr*)(((uint8_t*)cheat_base_addr) + off);
   e->enabled ^= 1;
+#endif
 
   return false;
 }
@@ -1109,7 +1347,9 @@ bool action_menu_back() {
 }
 
 void save_memstate() {
+#ifndef RESIDENT_IGM
   set_supercard_mode(MAPPED_SDRAM, true, false);
+#endif
   take_mem_snapshot(get_memslot_addr(state_slot));
   memslot_valid[state_slot] = 1;
   popup.msg = menu_message(IMENU_WSAV_OK);
@@ -1117,7 +1357,11 @@ void save_memstate() {
 
 // Saves a disk state, capable of "cloning" an in-memory state.
 void save_diskstate() {
+#ifdef RESIDENT_IGM
+  xip_set_mode(6);
+#else
   set_supercard_mode(MAPPED_SDRAM, true, true);
+#endif
 
   FIL fd;
   char fn[256];
@@ -1177,7 +1421,9 @@ bool state_load() {
     makepers = -1;
   } else {
     if (state_slot >= 0 && memslot_valid[state_slot]) {
+#ifndef RESIDENT_IGM
       set_supercard_mode(MAPPED_SDRAM, true, false);
+#endif
       bool success = load_mem_snapshot(get_memslot_addr(state_slot));
       popup.msg = menu_message(success ? IMENU_QLD_OK : IMENU_QLD_ERR);
     }
@@ -1198,9 +1444,13 @@ bool state_load() {
 }
 
 void del_diskstate() {
+#ifdef RESIDENT_IGM
+  xip_set_mode(6);
+#else
   set_supercard_mode(MAPPED_SDRAM, true, true);
+#endif
   char tmp[256];
-  npf_snprintf(tmp, sizeof(tmp), "%s.%d.state", savestate_pattern, -state_slot - 1);
+  npf_snprintf(tmp, sizeof(tmp), "%s.%d.state", savestate_pattern, -state_slot);
   f_unlink(tmp);
   diskslot_valid[-state_slot - 1] = 0;
 }
@@ -1249,10 +1499,9 @@ void rtckey(uint16_t keyp) {
 
     fixdate(&rtc_date);
   } else if (copt == 5) {
-    if (keyp & KEY_BUTTUP)
-      rtc_speed = (rtc_speed + 1) % MAX_SPEED_OPTS;
-    if (keyp & KEY_BUTTDOWN)
-      rtc_speed = (rtc_speed + MAX_SPEED_OPTS - 1) % MAX_SPEED_OPTS;
+    rtc_speed = ((keyp & KEY_BUTTUP)   ? (rtc_speed + 1) :
+                 (keyp & KEY_BUTTDOWN) ? (rtc_speed + MAX_SPEED_OPTS - 1) :
+                                          rtc_speed) % MAX_SPEED_OPTS;
   }
 }
 
@@ -1312,7 +1561,7 @@ const menu_action_fn cheatsacts[] = {
 };
 
 unsigned cheats_cnt() {
-  return *(uint32_t*)cheat_base_addr & CHEAT_COUNT_MASK;
+  return cheat_count();
 }
 
 typedef struct {
@@ -1453,6 +1702,15 @@ void ingame_menu_loop(uint32_t *use_cheats_hook) {
   f_mount(&fs, "0:", 0);   // Does not actually mount stuff nor access the card
 
   uint16_t pk = 0xFFFF;    // Ensure we capture keys completely (avoid bouncing).
+  #ifdef RESIDENT_IGM
+  // 精简菜单仅按需重绘，完整菜单每轮都要绘制整帧。
+  #ifdef COMPACT_INGAME_MENU
+  enum { RepeatStart = 10, RepeatFast = 1 };
+  #else
+  enum { RepeatStart = 6, RepeatFast = 2 };
+  #endif
+  unsigned repeat_delay = 0, repeat_interval = 0;
+  #endif
   copt = 0;
   submenu = 0;
   state_slot = num_mem_savestates ? 0 : -1;
@@ -1492,6 +1750,20 @@ void ingame_menu_loop(uint32_t *use_cheats_hook) {
     uint16_t k = ~REG_KEYINPUT;
     uint16_t pressed = k & ~pk;
     pk = k;
+#ifdef RESIDENT_IGM
+    // 仅方向键连发，松开、换向或打开弹窗时从头计时。
+    unsigned directions = k & (KEY_BUTTUP | KEY_BUTTDOWN | KEY_BUTTLEFT | KEY_BUTTRIGHT);
+    if (!directions || popup.msg || (pressed & (KEY_BUTTA | KEY_BUTTB))) {
+      repeat_delay = 0;
+    } else if (pressed & directions) {
+      repeat_delay = RepeatStart;
+      repeat_interval = 3;
+    } else if (repeat_delay && !--repeat_delay) {
+      pressed |= directions;
+      repeat_delay = repeat_interval;
+      if (repeat_interval > RepeatFast) --repeat_interval;
+    }
+#endif
 #ifdef COMPACT_INGAME_MENU
     redraw=pressed || (submenu==MenuCheats && (k&(KEY_BUTTL|KEY_BUTTR)));
 #endif
@@ -1501,9 +1773,17 @@ void ingame_menu_loop(uint32_t *use_cheats_hook) {
         memset(&popup, 0, sizeof(popup));
 
         if ((pressed & KEY_BUTTA) && cb) {
+#ifdef RESIDENT_IGM
+          xip_set_mode(6);
+#else
           set_supercard_mode(MAPPED_SDRAM, true, true);
+#endif
           cb();
+#ifdef RESIDENT_IGM
+          xip_set_mode(0);
+#else
           set_supercard_mode(MAPPED_SDRAM, true, false);
+#endif
         }
       }
       else if (pressed & (KEY_BUTTLEFT | KEY_BUTTRIGHT))
@@ -1516,10 +1796,18 @@ void ingame_menu_loop(uint32_t *use_cheats_hook) {
       else if (pressed & KEY_BUTTA) {
         unsigned cbnum = menudata[submenu].opt_count ? copt : 0;
 
+#ifdef RESIDENT_IGM
+        xip_set_mode(6);
+#else
         set_supercard_mode(MAPPED_SDRAM, true, true);
+#endif
         const menu_action_fn cb = menudata[submenu].actions[cbnum];
         bool retn = cb ? cb() : false;
+#ifdef RESIDENT_IGM
+        xip_set_mode(0);
+#else
         set_supercard_mode(MAPPED_SDRAM, true, false);
+#endif
         if (retn)
           break;
       }
@@ -1562,11 +1850,26 @@ void ingame_menu_loop(uint32_t *use_cheats_hook) {
   }
 
   // Unmount the device, ensure everything is in order
+#ifdef RESIDENT_IGM
+  xip_set_mode(6);
+#else
   set_supercard_mode(MAPPED_SDRAM, true, true);
+#endif
   f_unmount("0:");
+#ifdef RESIDENT_IGM
+  xip_set_mode(0);
+#else
   set_supercard_mode(MAPPED_SDRAM, true, false);
+#endif
 
   if (cheat_base_addr)
+#ifdef RESIDENT_IGM
+  {
+    uint32_t enabled = update_cheat_table();
+    xip_rom_copy(use_cheats_hook, &enabled, sizeof(enabled));
+  }
+#else
     *use_cheats_hook = update_cheat_table();
+#endif
 }
 
